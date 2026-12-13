@@ -19,7 +19,7 @@ from typing import Any
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
-from talent_scout.llm import StructuredOutputLLM
+from talent_scout.llm import StructuredOutputLLM, structured_output
 from talent_scout.nodes.intake import (
     FALLBACK_ROLE_QUESTION,
     clean_questions,
@@ -111,7 +111,7 @@ def merge_request(previous: HiringRequest | None, update: HiringRequest | None) 
 
 def make_clarify_node(llm: StructuredOutputLLM) -> Callable[[ScoutState], dict[str, Any]]:
     """Build the clarify node around an injected LLM (real Claude, or a fake in tests)."""
-    update_request = llm.with_structured_output(ClarificationResult)
+    update_request = structured_output(llm, ClarificationResult)
 
     def clarify(state: ScoutState) -> dict[str, Any]:
         questions = list(state.get("clarification_questions", []))

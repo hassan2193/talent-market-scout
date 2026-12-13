@@ -2,9 +2,18 @@ import pytest
 from langchain_anthropic import ChatAnthropic
 
 from talent_scout.config import ConfigError, Settings
-from talent_scout.llm import build_chat_model
+from talent_scout.llm import STRUCTURED_OUTPUT_METHOD, build_chat_model, structured_output
+from talent_scout.nodes.broaden_search import BroadeningDraft
+from talent_scout.nodes.clarify import ClarificationResult
+from talent_scout.nodes.intake import IntakeAssessment
+from talent_scout.nodes.plan_search import SearchPlanDraft
+from tests.fakes import FakeLLM
 
 FAKE_KEY = "sk-ant-test-not-a-real-key"
+
+
+def real_model() -> ChatAnthropic:
+    return build_chat_model(Settings.from_env({"ANTHROPIC_API_KEY": FAKE_KEY}))
 
 
 def test_build_chat_model_requires_the_key_and_names_it():
@@ -20,4 +29,19 @@ def test_build_chat_model_uses_the_configured_model_and_hides_the_key():
 
 
 def test_chat_anthropic_provides_the_interface_the_nodes_use():
-    assert callable(ChatAnthropic.with_structured_output)
+    assert callable(ChatAnthropic.with_structured_output) and callable(ChatAnthropic.bind_tools)
+
+
+def test_every_node_asks_for_structured_output_the_same_supported_way():
+    assert STRUCTURED_OUTPUT_METHOD == "json_schema"
+    llm = FakeLLM()
+    structured_output(llm, IntakeAssessment)
+    assert llm.structured_kwargs[IntakeAssessment] == {"method": "json_schema"}
+
+
+@pytest.mark.parametrize("schema", [IntakeAssessment, ClarificationResult, SearchPlanDraft, BroadeningDraft])
+def test_each_llm_schema_converts_for_claude_offline_without_the_forced_tool_warning(schema):
+    """The default method warns on the default model (it cannot be forced to call a tool). The
+    json_schema method must not: pytest runs with -W error, so a warning here would fail."""
+    runnable = structured_output(real_model(), schema)  # builds the request format; sends nothing
+    assert runnable is not None

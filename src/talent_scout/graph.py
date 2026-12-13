@@ -1,14 +1,22 @@
 """StateGraph construction: nodes, edges, routing, checkpointer and interrupts.
 
-    START -> intake --(ask)--> clarify --(ask_again)--> clarify ...
-                 \\                  \\
-                  (skip)             (done)
-                    v                  v
-                   END                END
-
-Both exits currently end the run. Search planning and fetching will attach there next.
+    START -> intake --ask--> clarify --ask_again--> clarify ...
+               |                |
+              plan             plan          (stop: no hiring request could be formed -> END)
+               v                v
+            plan_search <-------+
+               v
+            fetch_jobs <---------------------------+
+               v                                    |
+         route_after_fetch --broaden--> broaden_search
+               |
+        enough / exhausted
+               v
+              END   (analysis, compensation and the brief attach here in later stages)
 """
 
+from collections.abc import Callable
+from datetime import datetime
 from enum import Enum
 from typing import Any
 
@@ -20,11 +28,23 @@ from langgraph.graph.state import CompiledStateGraph
 from pydantic import BaseModel
 
 from talent_scout import schemas
+from talent_scout.clients.adzuna import AdzunaClient
 from talent_scout.config import Settings, get_settings
-from talent_scout.llm import StructuredOutputLLM, build_chat_model
+from talent_scout.llm import ChatLLM, build_chat_model
+from talent_scout.nodes.broaden_search import make_broaden_search_node
 from talent_scout.nodes.clarify import make_clarify_node
+from talent_scout.nodes.fetch_jobs import (
+    MAX_TOOL_CALLS_PER_ATTEMPT,
+    enough_postings,
+    make_fetch_jobs_node,
+    retries_remaining,
+)
 from talent_scout.nodes.intake import make_intake_node
+from talent_scout.nodes.plan_search import DEFAULT_MIN_POSTINGS, make_plan_search_node
 from talent_scout.state import DEFAULT_MAX_CLARIFICATION_ROUNDS, ScoutState
+from talent_scout.tools.adzuna_tool import make_adzuna_search_tool
+
+# ------------------------------------------------------------------------------ routing
 
 
 def has_pending_questions(state: ScoutState) -> bool:
@@ -38,14 +58,35 @@ def _should_ask(state: ScoutState) -> bool:
     return has_pending_questions(state) and rounds < cap
 
 
+def _next_after_understanding(state: ScoutState) -> str:
+    """Once clarification is over: plan the search if we have a request, otherwise stop."""
+    return "plan" if state.get("hiring_request") is not None else "stop"
+
+
 def route_after_intake(state: ScoutState) -> str:
-    """'ask' -> go to clarify (the request needs more detail and rounds remain); 'skip' -> end."""
-    return "ask" if _should_ask(state) else "skip"
+    """'ask' -> clarify (more detail needed, rounds remain); 'plan' -> plan_search; 'stop' -> END."""
+    return "ask" if _should_ask(state) else _next_after_understanding(state)
 
 
 def route_after_clarify(state: ScoutState) -> str:
-    """'ask_again' -> another round (still ambiguous, follow-ups queued, rounds remain); 'done' -> end."""
-    return "ask_again" if _should_ask(state) else "done"
+    """'ask_again' -> another round; 'plan' -> plan_search; 'stop' -> END (role never identified)."""
+    return "ask_again" if _should_ask(state) else _next_after_understanding(state)
+
+
+def route_after_fetch(state: ScoutState) -> str:
+    """The two questions after every fetch.
+
+    enough_postings?     yes -> 'enough'  (END for now; analysis attaches here later)
+    retries_remaining?   yes -> 'broaden' (widen the plan, then fetch again)
+                         no  -> 'exhausted' (END: carry on with what we have; fetch_jobs has
+                                already recorded the shortfall as a limitation)
+    """
+    if enough_postings(state):
+        return "enough"
+    return "broaden" if retries_remaining(state) else "exhausted"
+
+
+# --------------------------------------------------------------------------- checkpointing
 
 
 def checkpoint_serializer() -> JsonPlusSerializer:
@@ -66,29 +107,68 @@ def checkpoint_serializer() -> JsonPlusSerializer:
     return JsonPlusSerializer(allowed_msgpack_modules=allowed)
 
 
+# ------------------------------------------------------------------------------- the graph
+
+
 def build_graph(
-    llm: StructuredOutputLLM | None = None,
+    llm: ChatLLM | None = None,
     *,
+    search_client: AdzunaClient | None = None,
     checkpointer: BaseCheckpointSaver | None = None,
     settings: Settings | None = None,
+    min_postings: int = DEFAULT_MIN_POSTINGS,
+    max_tool_calls: int = MAX_TOOL_CALLS_PER_ATTEMPT,
+    clock: Callable[[], datetime] | None = None,
 ) -> CompiledStateGraph:
-    """Assemble and compile the graph.
+    """Assemble and compile the graph. Every external dependency can be injected.
 
-    llm:          anything with ``with_structured_output`` (tests pass a fake). When omitted,
-                  Claude is built from settings, which requires ANTHROPIC_API_KEY.
-    checkpointer: where paused runs are stored. Defaults to in-memory. ``interrupt()`` needs one.
-    settings:     used only to build Claude when ``llm`` is omitted.
+    llm:           anything with ``with_structured_output`` and ``bind_tools`` (tests pass a fake).
+                   When omitted, Claude is built from settings and needs ANTHROPIC_API_KEY.
+    search_client: the AdzunaClient behind the search tool. When omitted, one is built from
+                   settings and needs ADZUNA_APP_ID / ADZUNA_APP_KEY.
+    checkpointer:  where paused runs are stored. Defaults to in-memory. ``interrupt()`` needs one.
+    settings:      supplies the default Adzuna market and any client built here.
+    min_postings:  unique relevant postings needed before the search counts as sufficient.
+    max_tool_calls: search calls the model may make per fetch attempt.
+    clock:         "now" for the recency window (tests inject a fixed time).
     """
+    settings = settings if settings is not None else get_settings()
     if llm is None:
-        llm = build_chat_model(settings or get_settings())
+        llm = build_chat_model(settings)
+    if search_client is None:
+        search_client = AdzunaClient.from_settings(settings)
+    search_tool = make_adzuna_search_tool(search_client)
+
+    fetch_kwargs: dict[str, Any] = {"max_tool_calls": max_tool_calls}
+    if clock is not None:
+        fetch_kwargs["clock"] = clock
 
     graph = StateGraph(ScoutState)
     graph.add_node("intake", make_intake_node(llm))
     graph.add_node("clarify", make_clarify_node(llm))
+    graph.add_node(
+        "plan_search",
+        make_plan_search_node(llm, default_country=settings.adzuna_country, min_postings=min_postings),
+    )
+    graph.add_node("fetch_jobs", make_fetch_jobs_node(llm, search_tool, **fetch_kwargs))
+    graph.add_node("broaden_search", make_broaden_search_node(llm))
 
     graph.add_edge(START, "intake")
-    graph.add_conditional_edges("intake", route_after_intake, {"ask": "clarify", "skip": END})
-    graph.add_conditional_edges("clarify", route_after_clarify, {"ask_again": "clarify", "done": END})
+    graph.add_conditional_edges(
+        "intake", route_after_intake, {"ask": "clarify", "plan": "plan_search", "stop": END}
+    )
+    graph.add_conditional_edges(
+        "clarify",
+        route_after_clarify,
+        {"ask_again": "clarify", "plan": "plan_search", "stop": END},
+    )
+    graph.add_edge("plan_search", "fetch_jobs")
+    graph.add_conditional_edges(
+        "fetch_jobs",
+        route_after_fetch,
+        {"enough": END, "broaden": "broaden_search", "exhausted": END},
+    )
+    graph.add_edge("broaden_search", "fetch_jobs")
 
     if checkpointer is None:
         checkpointer = InMemorySaver(serde=checkpoint_serializer())

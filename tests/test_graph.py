@@ -22,8 +22,20 @@ from talent_scout.graph import (
 )
 from talent_scout.schemas import HiringRequest
 from talent_scout.state import new_state
-from tests.fakes import AMBIGUOUS, CLEAR, DISCIPLINE_Q, LOCATION_Q, FakeLLM, assessment, clarification
+from tests.fakes import (
+    AMBIGUOUS,
+    CLEAR,
+    DISCIPLINE_Q,
+    LOCATION_Q,
+    FakeLLM,
+    assessment,
+    build_test_graph,
+    clarification,
+)
 from tests.test_schemas import make_brief, posting
+
+
+pytestmark = pytest.mark.usefixtures("adzuna_echo")  # every run in this module talks to a mocked Adzuna
 
 
 def start(graph, text, thread="t1", **state_overrides):
@@ -43,7 +55,7 @@ def snapshot(graph, thread="t1"):
 
 def test_clear_request_skips_clarification():
     llm = FakeLLM(intake=[CLEAR])
-    graph = build_graph(llm)
+    graph = build_test_graph(llm)
 
     result = start(graph, "Data Analyst, Bangalore")
 
@@ -61,7 +73,7 @@ def test_clear_request_skips_clarification():
 
 def test_ambiguous_request_pauses_with_useful_questions():
     llm = FakeLLM(intake=[AMBIGUOUS])
-    graph = build_graph(llm)
+    graph = build_test_graph(llm)
 
     result = start(graph, "Engineer, Texas")
 
@@ -80,7 +92,7 @@ def test_ambiguous_request_pauses_with_useful_questions():
 
 def test_pausing_has_no_side_effects_before_the_interrupt():
     llm = FakeLLM(intake=[AMBIGUOUS])
-    graph = build_graph(llm)
+    graph = build_test_graph(llm)
     start(graph, "Engineer, Texas")
     assert (llm.intake_calls, llm.clarify_calls) == (1, 0)  # clarify's LLM call waits for the answers
 
@@ -93,7 +105,7 @@ def test_resuming_with_answers_updates_the_hiring_request():
         intake=[AMBIGUOUS],
         clarify=[clarification("Software Engineer", location="Houston", assumptions=["Read 'software' as backend and frontend."])],
     )
-    graph = build_graph(llm)
+    graph = build_test_graph(llm)
     start(graph, "Engineer, Texas")
 
     result = resume(graph, ["Software", "Houston"])
@@ -113,7 +125,7 @@ def test_resuming_with_answers_updates_the_hiring_request():
 
 def test_the_llm_sees_the_original_request_and_the_answers():
     llm = FakeLLM(intake=[AMBIGUOUS], clarify=[clarification("Software Engineer", location="Houston")])
-    graph = build_graph(llm)
+    graph = build_test_graph(llm)
     start(graph, "Engineer, Texas")
     resume(graph, ["Software", "Houston"])
 
@@ -124,7 +136,7 @@ def test_the_llm_sees_the_original_request_and_the_answers():
 
 def test_a_single_free_text_answer_is_accepted():
     llm = FakeLLM(intake=[AMBIGUOUS], clarify=[clarification("Software Engineer", location="Houston")])
-    graph = build_graph(llm)
+    graph = build_test_graph(llm)
     start(graph, "Engineer, Texas")
     result = resume(graph, "Software engineers in Houston")
     assert result["clarification_answers"] == ["Software engineers in Houston", ""]
@@ -135,7 +147,7 @@ def test_a_single_free_text_answer_is_accepted():
 
 
 def test_same_thread_id_resumes_the_existing_checkpoint():
-    graph = build_graph(FakeLLM(intake=[AMBIGUOUS], clarify=[clarification("Software Engineer", location="Houston")]))
+    graph = build_test_graph(FakeLLM(intake=[AMBIGUOUS], clarify=[clarification("Software Engineer", location="Houston")]))
     start(graph, "Engineer, Texas", thread="job-42")
     paused = snapshot(graph, "job-42")
     assert paused.next == ("clarify",)
@@ -150,7 +162,7 @@ def test_same_thread_id_resumes_the_existing_checkpoint():
 
 def test_resuming_an_unknown_thread_does_not_touch_the_paused_one():
     llm = FakeLLM(intake=[AMBIGUOUS], clarify=[clarification("Software Engineer", location="Houston")])
-    graph = build_graph(llm)
+    graph = build_test_graph(llm)
     start(graph, "Engineer, Texas", thread="real")
 
     try:
@@ -174,7 +186,7 @@ def test_different_thread_ids_stay_isolated():
             clarification("Software Engineer", location="Houston"),
         ],
     )
-    graph = build_graph(llm)
+    graph = build_test_graph(llm)
 
     start(graph, "Engineer, Texas", thread="A")
     start(graph, "Designer, Berlin", thread="B")
@@ -198,7 +210,7 @@ def test_different_thread_ids_stay_isolated():
 
 def test_blank_answers_finish_without_calling_the_llm_or_looping():
     llm = FakeLLM(intake=[AMBIGUOUS])
-    graph = build_graph(llm)
+    graph = build_test_graph(llm)
     start(graph, "Engineer, Texas")
 
     result = resume(graph, ["", ""])
@@ -214,7 +226,7 @@ def test_blank_answers_finish_without_calling_the_llm_or_looping():
 
 def test_vague_answer_does_not_erase_what_was_already_known():
     llm = FakeLLM(intake=[AMBIGUOUS], clarify=[clarification("Engineer", ambiguous=True)])  # location left null
-    graph = build_graph(llm)
+    graph = build_test_graph(llm)
     start(graph, "Engineer, Texas")
 
     result = resume(graph, ["not sure", "any"])
@@ -228,7 +240,7 @@ def test_repeating_the_same_follow_up_is_not_asked_twice():
         intake=[AMBIGUOUS],
         clarify=[clarification("Engineer", ambiguous=True, follow_ups=[DISCIPLINE_Q])],  # already asked
     )
-    graph = build_graph(llm)
+    graph = build_test_graph(llm)
     start(graph, "Engineer, Texas")
     result = resume(graph, ["not sure", "not sure"])
     assert interrupt_payload(result) is None
@@ -242,7 +254,7 @@ def test_ever_ambiguous_llm_stops_at_the_round_cap(cap):
         "Engineer", location="Texas", ambiguous=True, follow_ups=[f"Follow-up {next(counter)}?"]
     )
     llm = FakeLLM(intake=[AMBIGUOUS], clarify=[always_ambiguous], repeat_last=True)
-    graph = build_graph(llm)
+    graph = build_test_graph(llm)
 
     result = start(graph, "Engineer, Texas", max_clarification_rounds=cap)
     pauses = 0
@@ -261,7 +273,7 @@ def test_ever_ambiguous_llm_stops_at_the_round_cap(cap):
 
 def test_clarification_can_be_disabled():
     llm = FakeLLM(intake=[AMBIGUOUS])
-    graph = build_graph(llm)
+    graph = build_test_graph(llm)
     result = start(graph, "Engineer, Texas", max_clarification_rounds=0)
     assert interrupt_payload(result) is None
     assert llm.clarify_calls == 0
@@ -270,7 +282,7 @@ def test_clarification_can_be_disabled():
 
 def test_unknown_role_that_stays_unknown_is_reported_as_an_error():
     llm = FakeLLM(intake=[assessment(None, specific=False)])
-    graph = build_graph(llm)
+    graph = build_test_graph(llm)
     result = start(graph, "hire someone")
     assert "role" in interrupt_payload(result)["questions"][0]
     assert interrupt_payload(result)["current_interpretation"] is None
@@ -282,7 +294,7 @@ def test_unknown_role_that_stays_unknown_is_reported_as_an_error():
 
 def test_empty_request_ends_with_an_error_and_no_llm_call():
     llm = FakeLLM()
-    result = start(build_graph(llm), "   ")
+    result = start(build_test_graph(llm), "   ")
     assert result["errors"] == ["The hiring request is empty."]
     assert llm.intake_calls == 0
 
@@ -293,7 +305,7 @@ def test_empty_request_ends_with_an_error_and_no_llm_call():
 def test_graph_builds_and_runs_with_no_credentials_at_all(monkeypatch):
     for name in ("ANTHROPIC_API_KEY", "ADZUNA_APP_ID", "ADZUNA_APP_KEY"):
         monkeypatch.delenv(name, raising=False)
-    result = start(build_graph(FakeLLM(intake=[CLEAR])), "Data Analyst, Bangalore")
+    result = start(build_test_graph(FakeLLM(intake=[CLEAR])), "Data Analyst, Bangalore")
     assert result["hiring_request"].role == "Data Analyst"
 
 
@@ -306,7 +318,7 @@ def test_building_without_an_llm_needs_the_anthropic_key_and_says_so():
 
 
 def test_models_survive_checkpointing_without_serializer_warnings(caplog):
-    graph = build_graph(FakeLLM(intake=[AMBIGUOUS], clarify=[clarification("Software Engineer", location="Houston")]))
+    graph = build_test_graph(FakeLLM(intake=[AMBIGUOUS], clarify=[clarification("Software Engineer", location="Houston")]))
     with caplog.at_level(logging.WARNING):
         start(graph, "Engineer, Texas")
         at_pause = snapshot(graph).values["hiring_request"]
@@ -346,17 +358,34 @@ def test_routers_and_pending_helper():
     assert has_pending_questions(asked)
     assert route_after_intake(asked) == "ask" and route_after_clarify(asked) == "ask_again"
 
+    # Clarification is over. With a hiring request the run plans a search; without one it stops.
     answered = {**asked, "clarification_answers": ["a", "b"]}
-    assert route_after_intake(answered) == "skip" and route_after_clarify(answered) == "done"
-    assert route_after_intake(base) == "skip"
+    assert route_after_intake(answered) == route_after_clarify(answered) == "stop"
+    with_request = {**answered, "hiring_request": HiringRequest(role="Engineer")}
+    assert route_after_intake(with_request) == route_after_clarify(with_request) == "plan"
+    assert route_after_intake({**base, "hiring_request": HiringRequest(role="Engineer")}) == "plan"
+    assert route_after_intake(base) == "stop"
 
-    exhausted = {**asked, "clarification_rounds": 2}  # pending questions, but the cap is reached
-    assert route_after_intake(exhausted) == "skip" and route_after_clarify(exhausted) == "done"
+    exhausted = {**asked, "clarification_rounds": 2, "hiring_request": HiringRequest(role="Engineer")}
+    assert route_after_intake(exhausted) == route_after_clarify(exhausted) == "plan"  # cap reached: carry on
 
 
 def test_graph_shape():
-    drawn = build_graph(FakeLLM()).get_graph()
-    assert {"__start__", "intake", "clarify", "__end__"} <= set(drawn.nodes)
+    drawn = build_test_graph(FakeLLM()).get_graph()
+    assert {"__start__", "intake", "clarify", "plan_search", "fetch_jobs", "broaden_search", "__end__"} <= set(
+        drawn.nodes
+    )
     edges = {(e.source, e.target) for e in drawn.edges}
     assert ("__start__", "intake") in edges
-    assert {("intake", "clarify"), ("intake", "__end__"), ("clarify", "clarify"), ("clarify", "__end__")} <= edges
+    assert {
+        ("intake", "clarify"), ("intake", "plan_search"), ("intake", "__end__"),
+        ("clarify", "clarify"), ("clarify", "plan_search"), ("clarify", "__end__"),
+        ("plan_search", "fetch_jobs"),
+        ("fetch_jobs", "broaden_search"), ("fetch_jobs", "__end__"),
+        ("broaden_search", "fetch_jobs"),
+    } <= edges  # fmt: skip
+
+
+def test_building_without_a_search_client_needs_the_adzuna_credentials_and_says_so():
+    with pytest.raises(ConfigError, match="ADZUNA_APP_ID"):
+        build_graph(FakeLLM(), settings=Settings.from_env({}))

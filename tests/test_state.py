@@ -17,7 +17,7 @@ from talent_scout.state import (
 
 EXPECTED_KEYS = {
     "user_request", "hiring_request", "clarification_questions", "clarification_answers",
-    "clarification_rounds", "max_clarification_rounds", "search_plan", "postings", "total_matching_postings", "fetch_attempts", "max_fetch_retries",
+    "clarification_rounds", "max_clarification_rounds", "search_plan", "search_log", "postings", "total_matching_postings", "fetch_attempts", "max_fetch_retries",
     "market_analysis", "market_brief", "assumptions", "limitations", "errors",
 }  # fmt: skip
 
@@ -42,27 +42,43 @@ def test_state_reuses_the_existing_pydantic_models():
     assert hints["total_matching_postings"] == int | None
 
 
-def test_only_the_note_lists_have_a_reducer():
+def test_only_the_append_only_lists_have_a_reducer():
     hints = {k: unwrap(v) for k, v in get_type_hints(ScoutState, include_extras=True).items()}
     reduced = {k for k, v in hints.items() if get_origin(v) is Annotated}
-    assert reduced == {"assumptions", "limitations", "errors"}
+    assert reduced == {"assumptions", "limitations", "errors", "search_log"}
     for key in reduced:
-        assert get_args(hints[key]) == (list[str], operator.add)
+        assert get_args(hints[key])[1] is operator.add
+    # Postings and the plan are replaced wholesale by the node that owns them: no reducer.
+    assert get_origin(hints["postings"]) is not Annotated and get_origin(hints["search_plan"]) is None
 
 
 def test_minimal_and_full_state_construction():
     minimal: ScoutState = {"user_request": "I need a data engineer"}
     assert minimal["user_request"]
 
-    plan: SearchPlan = {"what": "data engineer", "country": "gb", "results_per_page": 20, "max_pages": 2}
+    plan: SearchPlan = {
+        "title_variants": ["Data Engineer", "Analytics Engineer"],
+        "keywords": ["spark"],
+        "country": "gb",
+        "results_per_page": 20,
+        "max_pages": 1,
+        "target_postings": 30,
+        "min_postings": 10,
+    }
     full: ScoutState = {
         "user_request": "x",
         "hiring_request": HiringRequest(role="Data Engineer"),
-        "search_plan": {**plan, "where": "London", "filters": {"full_time": True}},
+        "search_plan": {**plan, "where": "London", "max_days_old": 90},
         "postings": [],
         "total_matching_postings": None,
+        "search_log": [{"attempt": 1, "what": "Data Engineer", "ok": True}],
     }
     assert full["search_plan"]["where"] == "London"
+    assert set(SearchPlan.__required_keys__) == {
+        "title_variants", "keywords", "country", "results_per_page", "max_pages",
+        "target_postings", "min_postings",
+    }  # fmt: skip
+    assert set(SearchPlan.__optional_keys__) == {"where", "max_days_old"}
 
 
 def test_new_state_sets_counters_and_empty_note_lists():

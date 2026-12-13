@@ -9,7 +9,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from talent_scout.llm import StructuredOutputLLM
+from talent_scout.llm import StructuredOutputLLM, structured_output
 from talent_scout.prompts import intake_messages
 from talent_scout.schemas import HiringRequest
 from talent_scout.state import DEFAULT_MAX_CLARIFICATION_ROUNDS, ScoutState
@@ -84,7 +84,7 @@ def describe_gaps(request: HiringRequest | None) -> list[str]:
 
 def make_intake_node(llm: StructuredOutputLLM) -> Callable[[ScoutState], dict[str, Any]]:
     """Build the intake node around an injected LLM (real Claude, or a fake in tests)."""
-    assess = llm.with_structured_output(IntakeAssessment)
+    assess = structured_output(llm, IntakeAssessment)
 
     def intake(state: ScoutState) -> dict[str, Any]:
         text = (state.get("user_request") or "").strip()

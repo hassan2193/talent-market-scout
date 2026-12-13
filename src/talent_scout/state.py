@@ -5,30 +5,36 @@ as the graph progresses, so each is ``NotRequired``. Nodes return *partial*
 updates (just the keys they changed) and LangGraph merges them into the state.
 
 Merge rule: a returned key overwrites the old value (the default), EXCEPT for
-``assumptions``, ``limitations`` and ``errors``. Several nodes add notes to
-those lists, so they use ``operator.add`` as a reducer: a node returns only its
-new items and they are appended. Without it, a later node would silently
+``assumptions``, ``limitations``, ``errors`` and ``search_log``. Several nodes (and several
+fetch attempts) add to those lists, so they use ``operator.add`` as a reducer: a node
+returns only its new items and they are appended. Without it, a later node would silently
 overwrite an earlier node's notes.
 """
 
 import operator
-from typing import Annotated, NotRequired, TypedDict
+from typing import Annotated, Any, NotRequired, TypedDict
 
 from talent_scout.schemas import HiringRequest, JobPosting, MarketAnalysis, MarketBrief
 
-DEFAULT_MAX_FETCH_RETRIES = 2
+DEFAULT_MAX_FETCH_RETRIES = 2  # retries AFTER the first fetch, so at most 3 fetch attempts
 DEFAULT_MAX_CLARIFICATION_ROUNDS = 2
 
 
 class SearchPlan(TypedDict):
-    """How to query the jobs API. Field names mirror ``AdzunaClient.search``."""
+    """How to search for postings. Built by plan_search, widened by broaden_search.
 
-    what: str
-    country: str
+    Geography (``where`` and ``country``) is fixed at planning time and never widened later.
+    """
+
+    title_variants: list[str]  # standalone queries; the requested role is always first
+    keywords: list[str]  # optional terms the model may add to a title variant
+    country: str  # Adzuna market, two letters. Always set (see plan_search for the default rule)
     results_per_page: int
-    max_pages: int
-    where: NotRequired[str]
-    filters: NotRequired[dict[str, str | int | bool]]
+    max_pages: int  # deepest page the model may request for any one query
+    target_postings: int  # how many unique relevant postings we would like
+    min_postings: int  # fewer than this triggers broadening (a clear, configurable threshold)
+    where: NotRequired[str]  # the requested location, verbatim; absent if none was given
+    max_days_old: NotRequired[int]  # recency window; absent means any date
 
 
 class ScoutState(TypedDict):
@@ -43,13 +49,20 @@ class ScoutState(TypedDict):
     clarification_answers: NotRequired[list[str]]
     clarification_rounds: NotRequired[int]  # rounds completed; stops endless questioning
     max_clarification_rounds: NotRequired[int]
-    search_plan: NotRequired[SearchPlan]
 
-    # --- fetching (fetch_jobs) ---
-    postings: NotRequired[list[JobPosting]]  # replaced on retry, not appended
-    total_matching_postings: NotRequired[int | None]  # None = API did not say
-    fetch_attempts: NotRequired[int]
+    # --- planning and fetching (plan_search / fetch_jobs / broaden_search) ---
+    search_plan: NotRequired[SearchPlan]
+    # Unique, relevant postings accumulated over every fetch attempt. This is what gets analysed.
+    postings: NotRequired[list[JobPosting]]
+    # The largest total any single query reported (queries overlap, so totals are not summed).
+    # A lower bound on how many matching postings exist; kept apart from len(postings).
+    # None = the API never said.
+    total_matching_postings: NotRequired[int | None]
+    fetch_attempts: NotRequired[int]  # completed fetches; the first fetch makes this 1
     max_fetch_retries: NotRequired[int]
+    # One entry per executed search call (plain dicts, so they checkpoint cleanly): which query
+    # ran, what the API said it matched, and how many results were kept or discarded and why.
+    search_log: NotRequired[Annotated[list[dict[str, Any]], operator.add]]
 
     # --- outputs (analyze / brief) ---
     market_analysis: NotRequired[MarketAnalysis]

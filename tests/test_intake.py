@@ -90,6 +90,12 @@ def test_llm_failures_are_not_swallowed():
         run_intake(FakeLLM(intake=[boom]))
 
 
+def test_structured_output_uses_the_json_schema_method():
+    llm = FakeLLM(intake=[CLEAR])
+    make_intake_node(llm)
+    assert llm.structured_kwargs[type(CLEAR)] == {"method": "json_schema"}
+
+
 def test_prompt_contains_the_request_and_the_guidance():
     llm = FakeLLM(intake=[CLEAR])
     run_intake(llm, "Data Analyst, Bangalore")
