@@ -1,0 +1,49 @@
+# --- Secrets (never commit) ---
+.env
+.env.*
+!.env.example
+
+# --- Virtual environments ---
+.venv/
+venv/
+env/
+ENV/
+
+# --- Python caches and build artefacts ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+pip-wheel-metadata/
+
+# --- Test, lint and type-check caches ---
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# --- Generated output and temporary files ---
+outputs/
+*.log
+*.tmp
+*.bak
+tmp/
+temp/
+.cache/
+
+# --- LangGraph / checkpoint local state ---
+*.sqlite
+*.sqlite3
+*.db
+.langgraph_api/
+
+# --- Editor and OS files ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

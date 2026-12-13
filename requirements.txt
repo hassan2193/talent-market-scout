@@ -1,0 +1,3 @@
+# Dependencies are declared once, in pyproject.toml.
+# This installs the project in editable mode plus the dev/test extras.
+-e .[dev]
