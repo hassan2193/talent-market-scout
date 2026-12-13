@@ -17,6 +17,7 @@ from typing import Annotated, NotRequired, TypedDict
 from talent_scout.schemas import HiringRequest, JobPosting, MarketAnalysis, MarketBrief
 
 DEFAULT_MAX_FETCH_RETRIES = 2
+DEFAULT_MAX_CLARIFICATION_ROUNDS = 2
 
 
 class SearchPlan(TypedDict):
@@ -36,8 +37,12 @@ class ScoutState(TypedDict):
 
     # --- understanding the request (intake / clarify) ---
     hiring_request: NotRequired[HiringRequest]
+    # Both lists are cumulative across rounds and aligned by index. A question is
+    # "pending" while len(answers) < len(questions). A skipped answer is stored as "".
     clarification_questions: NotRequired[list[str]]
-    clarification_answers: NotRequired[list[str]]  # same order as the questions
+    clarification_answers: NotRequired[list[str]]
+    clarification_rounds: NotRequired[int]  # rounds completed; stops endless questioning
+    max_clarification_rounds: NotRequired[int]
     search_plan: NotRequired[SearchPlan]
 
     # --- fetching (fetch_jobs) ---
@@ -57,11 +62,15 @@ class ScoutState(TypedDict):
 
 
 def new_state(
-    user_request: str, max_fetch_retries: int = DEFAULT_MAX_FETCH_RETRIES
+    user_request: str,
+    max_fetch_retries: int = DEFAULT_MAX_FETCH_RETRIES,
+    max_clarification_rounds: int = DEFAULT_MAX_CLARIFICATION_ROUNDS,
 ) -> ScoutState:
     """Initial state for a run, with the counters and note lists set explicitly."""
     return {
         "user_request": user_request,
+        "clarification_rounds": 0,
+        "max_clarification_rounds": max_clarification_rounds,
         "fetch_attempts": 0,
         "max_fetch_retries": max_fetch_retries,
         "assumptions": [],

@@ -14,7 +14,15 @@ from datetime import date, datetime
 from enum import StrEnum
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    PlainSerializer,
+    StringConstraints,
+    model_validator,
+)
 
 # ISO 4217 currency code. Accepts "usd" or " USD " and stores "USD".
 CurrencyCode = Annotated[
@@ -122,7 +130,11 @@ class JobPosting(_Model):
         description="True if the source estimated the salary rather than the employer stating it.",
     )
     posted_at: datetime | None = Field(default=None, description="When the posting was created.")
-    source_url: HttpUrl = Field(description="Link to the original posting (evidence).")
+    # Dumped as a plain string: a raw HttpUrl in model_dump() cannot be written to a LangGraph
+    # checkpoint (msgpack). Validation and the attribute type (HttpUrl) are unchanged.
+    source_url: Annotated[HttpUrl, PlainSerializer(str, return_type=str)] = Field(
+        description="Link to the original posting (evidence)."
+    )
     source_name: str = Field(default="Adzuna", min_length=1, description="Which API it came from.")
 
     @property

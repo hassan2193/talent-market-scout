@@ -5,12 +5,19 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
+from talent_scout.graph import checkpoint_serializer
 from talent_scout.schemas import HiringRequest, JobPosting, MarketAnalysis, MarketBrief
-from talent_scout.state import DEFAULT_MAX_FETCH_RETRIES, ScoutState, SearchPlan, new_state
+from talent_scout.state import (
+    DEFAULT_MAX_CLARIFICATION_ROUNDS,
+    DEFAULT_MAX_FETCH_RETRIES,
+    ScoutState,
+    SearchPlan,
+    new_state,
+)
 
 EXPECTED_KEYS = {
     "user_request", "hiring_request", "clarification_questions", "clarification_answers",
-    "search_plan", "postings", "total_matching_postings", "fetch_attempts", "max_fetch_retries",
+    "clarification_rounds", "max_clarification_rounds", "search_plan", "postings", "total_matching_postings", "fetch_attempts", "max_fetch_retries",
     "market_analysis", "market_brief", "assumptions", "limitations", "errors",
 }  # fmt: skip
 
@@ -62,11 +69,14 @@ def test_new_state_sets_counters_and_empty_note_lists():
     s = new_state("hire a nurse")
     assert s == {
         "user_request": "hire a nurse",
+        "clarification_rounds": 0,
+        "max_clarification_rounds": DEFAULT_MAX_CLARIFICATION_ROUNDS,
         "fetch_attempts": 0,
         "max_fetch_retries": DEFAULT_MAX_FETCH_RETRIES,
         "assumptions": [], "limitations": [], "errors": [],
     }  # fmt: skip
     assert new_state("x", max_fetch_retries=5)["max_fetch_retries"] == 5
+    assert new_state("x", max_clarification_rounds=3)["max_clarification_rounds"] == 3
 
 
 # --- behaviour inside a real LangGraph graph (throwaway graph, not the project's graph.py) ---
@@ -142,7 +152,7 @@ def test_interrupt_and_resume_keeps_state_and_does_not_duplicate_notes():
     g.add_edge(START, "intake")
     g.add_edge("intake", "clarify")
     g.add_edge("clarify", END)
-    graph = g.compile(checkpointer=InMemorySaver())
+    graph = g.compile(checkpointer=InMemorySaver(serde=checkpoint_serializer()))
     config = {"configurable": {"thread_id": "hitl"}}
 
     paused = graph.invoke(new_state("x"), config)
@@ -156,7 +166,7 @@ def test_interrupt_and_resume_keeps_state_and_does_not_duplicate_notes():
 
 
 def test_state_with_pydantic_models_survives_checkpointing():
-    graph = build_test_graph(InMemorySaver())
+    graph = build_test_graph(InMemorySaver(serde=checkpoint_serializer()))
     config = {"configurable": {"thread_id": "t1"}}
     graph.invoke(new_state("x"), config)
 

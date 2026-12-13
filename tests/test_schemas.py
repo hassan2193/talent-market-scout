@@ -87,6 +87,14 @@ def test_posting_with_full_salary_and_numeric_id():
     assert p.source_name == "Adzuna"
 
 
+def test_posting_url_validates_as_a_url_but_dumps_as_a_plain_string():
+    p = posting()
+    assert type(p.source_url).__name__ == "HttpUrl"  # attribute type unchanged
+    assert p.model_dump()["source_url"] == "https://example.com/job/1"  # plain str, so it can be checkpointed
+    assert p.model_dump(mode="json")["source_url"] == "https://example.com/job/1"
+    assert JobPosting.model_validate(p.model_dump()) == p
+
+
 def test_posting_one_sided_salary_is_allowed_with_currency_and_period():
     assert posting(salary_min=40000, salary_currency="GBP", salary_period="year").has_salary
 
