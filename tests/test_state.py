@@ -18,7 +18,7 @@ from talent_scout.state import (
 EXPECTED_KEYS = {
     "user_request", "hiring_request", "clarification_questions", "clarification_answers",
     "clarification_rounds", "max_clarification_rounds", "search_plan", "search_log", "postings", "total_matching_postings", "fetch_attempts", "max_fetch_retries",
-    "adzuna_requests_used", "search_budget_exhausted",
+    "adzuna_requests_used", "search_budget_exhausted", "searches_not_run_for_budget",
     "posting_skills", "market_analysis", "market_brief", "assumptions", "limitations", "errors",
 }  # fmt: skip
 

@@ -79,10 +79,14 @@ def make_adzuna_search_tool(client: AdzunaClient) -> BaseTool:
             "results_per_page": results_per_page,
         }
 
+        used_before = client.requests_used
+
         def budget() -> dict[str, int]:
             # Reported with every result (success or failure) so the caller can stop searching
-            # the moment the run's request budget is spent.
+            # the moment the run's request budget is spent. ``http_requests`` is what THIS search
+            # used (its retries included): the client's counter after the call minus before it.
             return {
+                "http_requests": client.requests_used - used_before,
                 "requests_used": client.requests_used,
                 "requests_remaining": client.requests_remaining,
                 "requests_max": client.max_requests,

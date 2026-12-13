@@ -17,9 +17,10 @@ from pathlib import Path
 
 from talent_scout.clients.adzuna import redact
 from talent_scout.evidence import pct
-from talent_scout.schemas import CompensationStats, MarketAnalysis, MarketBrief
+from talent_scout.schemas import CompensationStats, MarketAnalysis, MarketBrief, SearchActivity
 
 EVIDENCE_IDS_SHOWN = 5
+_NOT_AVAILABLE = "–"  # a count that does not apply (failed search) or was not recorded; never shown as 0
 _ANTHROPIC_KEY = re.compile(r"sk-ant-[A-Za-z0-9_\-]{10,}")
 _UNAVAILABLE = "unavailable"
 
@@ -119,6 +120,90 @@ def _market_data(analysis: MarketAnalysis) -> list[str]:
     return lines
 
 
+def _n(value: int | None) -> str:
+    return _NOT_AVAILABLE if value is None else f"{value:,}"
+
+
+def _yes_no(value: bool | None) -> str:
+    return _NOT_AVAILABLE if value is None else ("Yes" if value else "No")
+
+
+def _search_activity(activity: SearchActivity) -> list[str]:
+    """The Search activity section: a summary, one row per executed search, and how to read it."""
+    lines = ["## Search activity", ""]
+    executed = len(activity.searches)
+    if executed == 0 and not activity.searches_not_run_for_budget:
+        return lines + ["_No Adzuna search was executed in this run._"]
+
+    used = _n(activity.http_requests_used)
+    budget = f" of {activity.http_request_budget}" if activity.http_request_budget is not None else ""
+    lines += [
+        "Every Adzuna search this run executed, as recorded. All counts are measured, none are estimated.",
+        "",
+        f"- Searches executed: **{executed}** ({activity.searches_succeeded} succeeded, {activity.searches_failed} failed)",
+        f"- Adzuna HTTP requests used: **{used}**{budget} (retries and failed requests count)",
+    ]
+    if activity.budget_exhausted:
+        skipped = activity.searches_not_run_for_budget
+        more = f"; {skipped} further search(es) the model asked for were not run" if skipped else ""
+        lines.append(f"- Request budget exhausted: **Yes**, searching stopped there{more}")
+    else:
+        lines.append("- Request budget exhausted: **No**")
+    lines += [
+        f"- Results returned by Adzuna: **{activity.raw_results_returned}**, of which "
+        f"{activity.malformed_skipped} malformed (skipped), {activity.duplicates_removed} duplicate(s) removed, "
+        f"{activity.irrelevant_removed} irrelevant removed, {activity.out_of_date_removed} out of date removed, "
+        f"leaving **{activity.unique_relevant_retained}** unique relevant postings retained",
+        f"- Unique relevant postings analysed: **{activity.unique_postings_analysed}**",
+        "- Matching postings Adzuna reported: "
+        + (
+            f"at least **{activity.api_total_matching_postings:,}** (any date, queries overlap; "
+            "a lower bound, not the number analysed)"
+            if activity.api_total_matching_postings is not None
+            else f"**{_UNAVAILABLE}**"
+        ),
+    ]
+    if activity.unique_relevant_retained != activity.unique_postings_analysed:
+        lines.append(
+            f"- Note: {activity.unique_relevant_retained} postings were retained by the searches but "
+            f"{activity.unique_postings_analysed} were analysed."
+        )
+
+    if activity.searches:
+        header = [
+            "#", "Attempt", "Keyword", "Location", "Country", "Page", "Requested", "API total", "Returned",
+            "Malformed", "Duplicates", "Irrelevant", "Out of date", "Retained", "HTTP requests", "Budget used up",
+        ]  # fmt: skip
+        rows: list[list[object]] = [
+            [
+                r.number, r.attempt, r.keyword, r.location or _NOT_AVAILABLE, r.country.upper() or _NOT_AVAILABLE,
+                r.page, _n(r.results_requested), _n(r.api_total_count), _n(r.raw_results_returned),
+                _n(r.malformed_skipped), _n(r.duplicates_removed), _n(r.irrelevant_removed),
+                _n(r.out_of_date_removed), _n(r.unique_relevant_retained), _n(r.http_requests),
+                _yes_no(r.budget_exhausted_after),
+            ]
+            for r in activity.searches
+        ]  # fmt: skip
+        rows.append([
+            "", "", "**Total (successful searches)**", "", "", "", "", "", activity.raw_results_returned,
+            activity.malformed_skipped, activity.duplicates_removed, activity.irrelevant_removed,
+            activity.out_of_date_removed, activity.unique_relevant_retained, _n(activity.http_requests_used), "",
+        ])  # fmt: skip
+        lines += ["", *_table(header, rows), ""]
+        lines.append(
+            f"{_NOT_AVAILABLE} means not available: the search failed, or the value was not recorded. "
+            "\"API total\" counts matches of any date and overlaps between searches, so it is never added up. "
+            "Each returned result is counted once: as malformed, a duplicate of a posting already kept, "
+            "irrelevant (title matched no planned variant), out of date, or retained."
+        )
+        for r in activity.searches:
+            if not r.succeeded:
+                lines += ["", f"- Search {r.number} (\"{r.keyword}\") failed: {r.error or 'no detail recorded'}"]
+    if not activity.all_searches_reconcile:
+        lines += ["", "- Warning: for some searches the counts do not add up to the number of results returned."]
+    return lines
+
+
 def brief_to_markdown(brief: MarketBrief) -> str:
     """A readable report. Confidence labels, evidence counts and 'unavailable' markers are kept."""
     request = brief.request
@@ -176,6 +261,9 @@ def brief_to_markdown(brief: MarketBrief) -> str:
 
     lines.append("")
     lines += _market_data(brief.analysis) if brief.analysis else ["## Market data", "", "_The computed analysis is not included._"]
+
+    if brief.search_activity is not None:  # absent in reports written before this section existed
+        lines += [""] + _search_activity(brief.search_activity)
 
     notes = brief.run_notes
     lines += ["", "## Run notes", "", f"- Postings analysed: {notes.postings_analysed}"]

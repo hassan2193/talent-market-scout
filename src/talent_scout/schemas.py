@@ -369,6 +369,85 @@ class RunNotes(_Model):
         return self
 
 
+class SearchRecord(_Model):
+    """One Adzuna search that was executed, as recorded in the run's ``search_log``.
+
+    Every count is a measured value. The per-result counts are ``None`` when the search failed
+    (nothing usable came back), and ``http_requests`` is ``None`` when the run did not record it.
+    The six per-result counts partition ``raw_results_returned``: every result Adzuna sent back
+    is malformed, a duplicate, irrelevant, out of date, or retained, and is counted exactly once.
+    """
+
+    number: int = Field(ge=1, description="Order in which the searches ran, starting at 1.")
+    attempt: int = Field(ge=1, description="The fetch attempt (1 = first try, 2+ = after broadening).")
+    keyword: str = Field(description="The title or keyword searched for.")
+    location: str | None = Field(default=None, description="The location searched, if any.")
+    country: str = Field(description="The Adzuna market (two letters).")
+    page: int = Field(ge=1)
+    results_requested: int | None = Field(default=None, ge=1, description="Results asked for per page.")
+    succeeded: bool
+    error: str | None = Field(default=None, description="Why the search failed, credential-free.")
+    api_total_count: int | None = Field(
+        default=None, ge=0, description="Matches Adzuna reported for this query, across all dates."
+    )
+    raw_results_returned: int | None = Field(default=None, ge=0, description="Results Adzuna sent on this page.")
+    malformed_skipped: int | None = Field(default=None, ge=0, description="Missing an id, title or URL.")
+    duplicates_removed: int | None = Field(
+        default=None, ge=0, description="Already retained from this or an earlier search."
+    )
+    irrelevant_removed: int | None = Field(default=None, ge=0, description="Title matched no planned variant.")
+    out_of_date_removed: int | None = Field(default=None, ge=0, description="Older than the recency window.")
+    unique_relevant_retained: int | None = Field(default=None, ge=0, description="New postings kept for analysis.")
+    http_requests: int | None = Field(
+        default=None, ge=0, description="Adzuna HTTP requests this search used, retries included."
+    )
+    budget_exhausted_after: bool | None = Field(
+        default=None, description="True if the run's request budget was used up by this search."
+    )
+
+    @property
+    def reconciles(self) -> bool | None:
+        """Do the per-result counts add up to the raw count? None when the search failed."""
+        counts = (
+            self.malformed_skipped, self.duplicates_removed, self.irrelevant_removed,
+            self.out_of_date_removed, self.unique_relevant_retained,
+        )  # fmt: skip
+        if not self.succeeded or self.raw_results_returned is None or any(c is None for c in counts):
+            return None
+        return sum(c for c in counts if c is not None) == self.raw_results_returned
+
+
+class SearchActivity(_Model):
+    """Everything the run asked Adzuna, and what became of each answer (the report's search trail)."""
+
+    searches: list[SearchRecord] = Field(default_factory=list)
+    searches_succeeded: int = Field(ge=0)
+    searches_failed: int = Field(ge=0)
+    searches_not_run_for_budget: int = Field(
+        default=0, ge=0, description="Searches the model asked for that were not run: the budget was spent."
+    )
+    http_requests_used: int | None = Field(
+        default=None, ge=0, description="Adzuna HTTP requests the whole run made (retries and failures count)."
+    )
+    http_request_budget: int | None = Field(default=None, ge=1, description="Most requests the run could make.")
+    budget_exhausted: bool = Field(default=False, description="The budget ran out, so searching stopped.")
+    # Totals over the successful searches. They count every result Adzuna returned, so a posting that
+    # several searches returned appears in each search's raw count but is retained only once.
+    raw_results_returned: int = Field(default=0, ge=0)
+    malformed_skipped: int = Field(default=0, ge=0)
+    duplicates_removed: int = Field(default=0, ge=0)
+    irrelevant_removed: int = Field(default=0, ge=0)
+    out_of_date_removed: int = Field(default=0, ge=0)
+    unique_relevant_retained: int = Field(default=0, ge=0)
+    # Kept apart on purpose: Adzuna's own match count (a lower bound, any date, overlapping queries)
+    # versus the unique postings that were actually analysed.
+    api_total_matching_postings: int | None = Field(default=None, ge=0)
+    unique_postings_analysed: int = Field(default=0, ge=0)
+    all_searches_reconcile: bool = Field(
+        default=True, description="False if any search's counts did not add up to its raw result count."
+    )
+
+
 class MarketBrief(_Model):
     """The final deliverable, written out as JSON and Markdown."""
 
@@ -383,5 +462,9 @@ class MarketBrief(_Model):
     )
     analysis: MarketAnalysis | None = Field(
         default=None, description="The computed numbers every figure in the brief comes from."
+    )
+    # Added after the first release: reports saved before it have no such key and still load (None).
+    search_activity: SearchActivity | None = Field(
+        default=None, description="Every Adzuna search the run made and what became of its results."
     )
     run_notes: RunNotes

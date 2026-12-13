@@ -64,6 +64,7 @@ class ScoutState(TypedDict):
     # run stops searching and goes on to analysis with the postings it has.
     adzuna_requests_used: NotRequired[int]
     search_budget_exhausted: NotRequired[bool]
+    searches_not_run_for_budget: NotRequired[int]  # searches asked for but skipped once the budget was spent
     # One entry per executed search call (plain dicts, so they checkpoint cleanly): which query
     # ran, what the API said it matched, and how many results were kept or discarded and why.
     search_log: NotRequired[Annotated[list[dict[str, Any]], operator.add]]

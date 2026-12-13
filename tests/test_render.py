@@ -90,7 +90,7 @@ def test_markdown_has_every_section_in_a_readable_order():
     assert headings == [
         "# Market brief: Data Analyst in Bangalore",
         "## Summary", "## Key insights", "## Recommendations", "## Hiring outlook", "## Market data",
-        "### Demand and volume", "### Top employers", "### Top skills", "### Compensation", "## Run notes",
+        "### Demand and volume", "### Top employers", "### Top skills", "### Compensation", "## Search activity", "## Run notes",
     ]  # fmt: skip
     assert "directional proxy" in md and "not candidate supply" in md
 

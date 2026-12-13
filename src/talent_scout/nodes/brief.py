@@ -19,6 +19,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from talent_scout.activity import build_search_activity, unreconciled_searches
 from talent_scout.evidence import (
     HIGH_MIN_ANALYSED,
     MAX_EVIDENCE_IDS,
@@ -372,6 +373,22 @@ def make_brief_node(llm: StructuredOutputLLM):
             shown = "; ".join(errors[:3]) + (f"; and {len(errors) - 3} more" if len(errors) > 3 else "")
             limitations.append(f"{len(errors)} error(s) occurred during the run: {shown}")
 
+        # The search trail comes straight from the run's search_log; nothing in it is estimated.
+        activity = build_search_activity(
+            state.get("search_log", []),
+            requests_used=state.get("adzuna_requests_used"),
+            budget_exhausted=bool(state.get("search_budget_exhausted")),
+            searches_not_run_for_budget=int(state.get("searches_not_run_for_budget", 0)),
+            unique_postings_analysed=analysed,
+            api_total_matching_postings=analysis.demand.total_matching_postings,
+            fetch_attempts=int(state.get("fetch_attempts", 0)),
+        )
+        if activity is not None and (bad := unreconciled_searches(activity)):
+            limitations.append(
+                "Search activity: the result counts of search(es) "
+                f"{', '.join(map(str, bad))} did not add up to the number of results returned, so those rows should be treated with care."
+            )
+
         run_notes = RunNotes(
             questions_asked=list(state.get("clarification_questions", [])),
             answers_received=list(state.get("clarification_answers", [])),
@@ -390,6 +407,7 @@ def make_brief_node(llm: StructuredOutputLLM):
             ),
             hiring_outlook=outlook,
             analysis=analysis,
+            search_activity=activity,
             run_notes=run_notes,
         )
         updates: dict[str, Any] = {"market_brief": market_brief}

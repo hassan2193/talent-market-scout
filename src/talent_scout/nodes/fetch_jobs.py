@@ -255,15 +255,24 @@ def make_fetch_jobs_node(
                 "results_per_page": args["results_per_page"], "ok": False, "total_count": None,
                 "returned": 0, "malformed": 0, "duplicates": 0, "irrelevant": 0, "too_old": 0,
                 "new_unique": 0, "salaries_withheld": 0, "salaries_invalid": 0, "error": None,
+                # For the report's Search activity section. ``None`` means "not recorded", never 0.
+                "raw_returned": None, "http_requests": None, "requests_used_after": None,
+                "requests_max": None, "budget_exhausted_after": None,
             }  # fmt: skip
             blocked_by_budget = False
             if isinstance(result, dict):
                 if isinstance(result.get("requests_used"), int):
                     used = max(used, result["requests_used"])
+                    entry["requests_used_after"] = result["requests_used"]
                 if isinstance(result.get("requests_max"), int):
                     budget_max = result["requests_max"]
-                if isinstance(result.get("requests_remaining"), int) and result["requests_remaining"] <= 0:
-                    exhausted = True
+                    entry["requests_max"] = result["requests_max"]
+                if isinstance(result.get("http_requests"), int) and not isinstance(result["http_requests"], bool):
+                    entry["http_requests"] = max(result["http_requests"], 0)
+                if isinstance(result.get("requests_remaining"), int):
+                    entry["budget_exhausted_after"] = result["requests_remaining"] <= 0
+                    if result["requests_remaining"] <= 0:
+                        exhausted = True
                 error_detail = result.get("error")
                 if isinstance(error_detail, dict) and error_detail.get("type") == "AdzunaBudgetExceeded":
                     exhausted = blocked_by_budget = True
@@ -296,6 +305,9 @@ def make_fetch_jobs_node(
             skipped = int(result.get("skipped_results") or 0)
             entry["malformed"] += skipped
             entry["returned"] = len(result["postings"])
+            # Everything Adzuna sent on this page: the results that parsed plus those the client skipped as
+            # malformed. Recorded on its own so the report can check that the per-reason counts add up to it.
+            entry["raw_returned"] = entry["returned"] + skipped
 
             for raw in result["postings"]:
                 try:
@@ -371,6 +383,8 @@ def make_fetch_jobs_node(
         }
         if exhausted:
             updates["search_budget_exhausted"] = True
+        if skipped_for_budget:
+            updates["searches_not_run_for_budget"] = int(state.get("searches_not_run_for_budget", 0)) + skipped_for_budget
         if entries:
             updates["search_log"] = entries
         if fresh := new_items(state.get("errors", []), errors):
