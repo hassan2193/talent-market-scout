@@ -240,7 +240,7 @@ def make_fetch_jobs_node(
                 "country": args["country"], "page": args["page"],
                 "results_per_page": args["results_per_page"], "ok": False, "total_count": None,
                 "returned": 0, "malformed": 0, "duplicates": 0, "irrelevant": 0, "too_old": 0,
-                "new_unique": 0, "error": None,
+                "new_unique": 0, "salaries_withheld": 0, "salaries_invalid": 0, "error": None,
             }  # fmt: skip
             if not isinstance(result, dict) or not result.get("ok") or not isinstance(result.get("postings"), list):
                 detail = result.get("error") if isinstance(result, dict) else None
@@ -261,7 +261,11 @@ def make_fetch_jobs_node(
                 known_totals.append(total)
             else:
                 counts["no_total"] += 1
-            counts["salaries"] += int(result.get("salaries_withheld") or 0) + int(result.get("salaries_invalid") or 0)
+            # Raw per-query counts of results that carried salary figures we did not use. They are
+            # kept in the log so the analysis can report them honestly (before de-duplication).
+            entry["salaries_withheld"] = int(result.get("salaries_withheld") or 0)
+            entry["salaries_invalid"] = int(result.get("salaries_invalid") or 0)
+            counts["salaries"] += entry["salaries_withheld"] + entry["salaries_invalid"]
             skipped = int(result.get("skipped_results") or 0)
             entry["malformed"] += skipped
             entry["returned"] = len(result["postings"])

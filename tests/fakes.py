@@ -25,11 +25,14 @@ from langchain_core.runnables import RunnableLambda
 from talent_scout.clients.adzuna import AdzunaClient
 from talent_scout.config import Settings
 from talent_scout.graph import build_graph
+from talent_scout.nodes.analyze import PostingSkills, SkillExtraction
+from talent_scout.nodes.brief import BriefDraft, InsightDraft
 from talent_scout.nodes.broaden_search import BroadeningDraft
 from talent_scout.nodes.clarify import ClarificationResult
 from talent_scout.nodes.intake import IntakeAssessment
 from talent_scout.nodes.plan_search import SearchPlanDraft
 from talent_scout.schemas import HiringRequest
+from talent_scout.schemas import JobPosting
 from talent_scout.state import ScoutState, SearchPlan, new_state
 from talent_scout.tools.adzuna_tool import TOOL_NAME
 from tests.conftest import SEARCH_HOST, SEARCH_PATH_PATTERN
@@ -55,6 +58,8 @@ class FakeLLM:
         plan: Any = None,
         broaden: Any = (),
         tools: Any = None,
+        skills: Any = None,
+        brief: Any = None,
         *,
         repeat_last: bool = False,
     ) -> None:
@@ -64,9 +69,16 @@ class FakeLLM:
             SearchPlanDraft: deque([plan_draft()] if plan is None else plan),
             BroadeningDraft: deque(broaden),
             _TOOLS: deque([follow_plan()] if tools is None else tools),
+            SkillExtraction: deque([skills_for({}, ["SQL", "Excel"])] if skills is None else skills),
+            BriefDraft: deque([default_brief()] if brief is None else brief),
         }
-        # Unscripted search stages fall back to a default that repeats forever.
-        self._repeat = {SearchPlanDraft: plan is None, _TOOLS: tools is None}
+        # Unscripted later stages fall back to a default that repeats forever.
+        self._repeat = {
+            SearchPlanDraft: plan is None,
+            _TOOLS: tools is None,
+            SkillExtraction: skills is None,
+            BriefDraft: brief is None,
+        }
         self._repeat_last = repeat_last
         self.calls: dict[Any, list[Any]] = {key: [] for key in self._queues}
         self.structured_kwargs: dict[type, dict[str, Any]] = {}
@@ -115,6 +127,14 @@ class FakeLLM:
     @property
     def tool_model_calls(self) -> int:
         return len(self.calls[_TOOLS])
+
+    @property
+    def skills_calls(self) -> int:
+        return len(self.calls[SkillExtraction])
+
+    @property
+    def brief_calls(self) -> int:
+        return len(self.calls[BriefDraft])
 
     @property
     def tool_prompts(self) -> list[Any]:
@@ -189,6 +209,68 @@ def broadening(
         additional_keywords=list(keywords),
         assumptions=list(assumptions),
     )
+
+
+def postings_from_messages(messages: Any) -> list[dict[str, Any]]:
+    """The postings JSON that a skills prompt shows the model."""
+    return _section(messages, "Postings (JSON):")
+
+
+def facts_from_messages(messages: Any) -> list[dict[str, Any]]:
+    """The computed facts JSON that the brief prompt shows the model."""
+    return _section(messages, "Computed facts (JSON):")
+
+
+def skill_batch(**skills_by_id: list[str]) -> SkillExtraction:
+    """An explicit answer: ``skill_batch(p1=["SQL"], p2=[])``."""
+    return SkillExtraction(postings=[PostingSkills(posting_id=i, skills=s) for i, s in skills_by_id.items()])
+
+
+def skills_for(by_id: dict[str, list[str]], default: list[str] | tuple[str, ...] = ()) -> Callable[[Any], SkillExtraction]:
+    """A model that answers every posting in the prompt: ``by_id[id]`` if given, else ``default``."""
+
+    def respond(messages: Any) -> SkillExtraction:
+        return SkillExtraction(
+            postings=[
+                PostingSkills(posting_id=p["id"], skills=list(by_id.get(p["id"], default)))
+                for p in postings_from_messages(messages)
+            ]
+        )
+
+    return respond
+
+
+def insight_draft(*fact_ids: str, finding: str = "A finding.", justification: str = "Because the facts say so.") -> InsightDraft:
+    return InsightDraft(fact_ids=list(fact_ids), finding=finding, justification=justification)
+
+
+def brief_draft(
+    *,
+    summary: str = "Demand for this role looks steady. Several skills recur across the postings.",
+    insights: list[InsightDraft] | None = None,
+    title: str = "",
+    skills: list[str] | None = None,
+    rating: str = "Competitive",
+    reason: str = "Demand looks steady, but this is a directional proxy, not candidate supply.",
+) -> BriefDraft:
+    return BriefDraft(
+        summary=summary,
+        insights=[insight_draft("D1")] if insights is None else insights,
+        suggested_job_title=title,
+        recommended_skills=skills or [],
+        outlook_rating=rating,
+        outlook_reason=reason,
+    )
+
+
+def default_brief() -> Callable[[Any], BriefDraft]:
+    """A well-behaved writer: cites the first two facts and uses no numbers of its own."""
+
+    def respond(messages: Any) -> BriefDraft:
+        ids = [f["id"] for f in facts_from_messages(messages)]
+        return brief_draft(insights=[insight_draft(i, finding="A computed fact stands out.") for i in ids[:2]])
+
+    return respond
 
 
 # ------------------------------------------------------------------- tool-calling helpers
@@ -312,6 +394,59 @@ def serve_adzuna(
         return httpx.Response(200, json=body)
 
     return respx_mock.get(host=SEARCH_HOST, path__regex=SEARCH_PATH_PATTERN).mock(side_effect=handler)
+
+
+def posting(
+    job_id: str,
+    title: str = "Data Analyst",
+    *,
+    employer: str | None = "Employer",
+    posted: str | None = "2026-12-10T09:00:00Z",
+    description: str = "Work with SQL and dashboards.",
+    **extra: Any,
+) -> JobPosting:
+    """One normalised JobPosting (as the fetch stage would hand to analysis)."""
+    return JobPosting(
+        job_id=job_id,
+        title=title,
+        employer=employer,
+        description=description,
+        posted_at=posted,
+        source_url=f"https://www.adzuna.example/jobs/land/ad/{job_id}",
+        **extra,
+    )
+
+
+def make_postings(
+    n: int,
+    *,
+    prefix: str = "p",
+    title: str = "Data Analyst",
+    employers: list[str | None] | None = None,
+    posted: str | None = "2026-12-10T09:00:00Z",
+) -> list[JobPosting]:
+    """``n`` distinct postings with ids ``p0000``, ``p0001``... Employers cycle through the list."""
+    return [
+        posting(
+            f"{prefix}{i:04d}",
+            title,
+            employer=(employers[i % len(employers)] if employers else f"Employer {i % 7}"),
+            posted=posted,
+        )
+        for i in range(n)
+    ]
+
+
+def run_analysis(llm: "FakeLLM", postings: list[JobPosting], *, batch_size: int = 30, **state: Any) -> dict[str, Any]:
+    """Run the analyze node on ``postings`` and return the resulting state (input + updates merged)."""
+    from talent_scout.nodes.analyze import make_analyze_node  # local: avoids a circular import at load
+
+    base: dict[str, Any] = dict(search_state(postings=postings, **state))
+    updates = make_analyze_node(llm, batch_size=batch_size, clock=lambda: FIXED_NOW)(base)
+    merged = {**base, **{k: v for k, v in updates.items() if k not in ("limitations", "assumptions", "errors")}}
+    for key in ("limitations", "assumptions", "errors"):
+        merged[key] = [*base.get(key, []), *updates.get(key, [])]
+    return merged
 
 
 def make_client(**kwargs: Any) -> AdzunaClient:

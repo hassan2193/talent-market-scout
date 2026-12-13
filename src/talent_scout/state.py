@@ -65,6 +65,9 @@ class ScoutState(TypedDict):
     search_log: NotRequired[Annotated[list[dict[str, Any]], operator.add]]
 
     # --- outputs (analyze / brief) ---
+    # Skills Claude extracted for each analysed posting: posting id -> canonical skill names,
+    # each skill at most once per posting. The record behind every skill count.
+    posting_skills: NotRequired[dict[str, list[str]]]
     market_analysis: NotRequired[MarketAnalysis]
     market_brief: NotRequired[MarketBrief]
 

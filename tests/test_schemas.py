@@ -231,16 +231,76 @@ def test_market_brief_json_round_trip():
     assert MarketBrief.model_validate_json(brief.model_dump_json()) == brief
 
 
-def test_market_brief_rejects_empty_insights_and_unknown_fields():
-    with pytest.raises(ValidationError):
-        make_brief(insights=[])
+def test_market_brief_rejects_unknown_fields():
     with pytest.raises(ValidationError):
         make_brief(surprise="field")
 
 
+def test_a_brief_with_no_postings_is_valid_without_insights_or_an_outlook():
+    brief = make_brief(insights=[], hiring_outlook=None)  # zero postings is a legitimate outcome
+    assert brief.insights == [] and brief.hiring_outlook is None
+    assert MarketBrief.model_validate_json(brief.model_dump_json()) == brief
+
+
 def test_market_analysis_composes():
     a = MarketAnalysis(
-        demand=DemandVolume(postings_analysed=50, postings_with_salary=0),
-        compensation=CompensationStats(currency="GBP", period="year", sample_size=0),
+        demand=DemandVolume(postings_analysed=50),
+        compensation=CompensationStats(sample_size=0),
     )
-    assert a.top_skills == [] and a.top_employers == []
+    assert a.top_skills == [] and a.top_employers == [] and a.skill_extraction is None
+
+
+# ----------------------------------------------- fields added for the analysis stage
+
+
+def test_salary_stats_with_no_sample_need_no_currency_or_period_and_invent_none():
+    c = CompensationStats(sample_size=0, source_figures_withheld=12, unavailable_reason="not documented")
+    assert (c.currency, c.period, c.median, c.disclosed_share) == (None, None, None, None)
+    assert c.source_figures_withheld == 12
+
+
+def test_salary_stats_based_on_a_sample_must_carry_currency_and_period():
+    with pytest.raises(ValidationError, match="currency and period are required"):
+        CompensationStats(sample_size=3, median=50000)
+    assert CompensationStats(currency="gbp", period="year", sample_size=3, median=50000).currency == "GBP"
+
+
+def test_unknown_salary_counts_are_none_not_zero():
+    d = DemandVolume(postings_analysed=10)
+    assert d.postings_with_salary is None  # unknown is not 0
+    assert CompensationStats(sample_size=0).disclosed_share is None
+
+
+def test_demand_recency_must_add_up_to_the_dated_postings():
+    from talent_scout.schemas import RecencyBucket
+
+    ok = DemandVolume(
+        postings_analysed=10, postings_with_dates=7, recency_as_of=date(2026, 12, 13),
+        recency=[RecencyBucket(label="0-7 days", postings_count=4), RecencyBucket(label="8-30 days", postings_count=3)],
+    )  # fmt: skip
+    assert sum(b.postings_count for b in ok.recency) == ok.postings_with_dates
+    with pytest.raises(ValidationError, match="add up"):
+        DemandVolume(postings_analysed=10, postings_with_dates=7, recency=[RecencyBucket(label="x", postings_count=2)])
+    with pytest.raises(ValidationError, match="postings_with_dates"):
+        DemandVolume(postings_analysed=3, postings_with_dates=4)
+
+
+def test_skill_evidence_must_match_the_count():
+    SkillFrequency(skill="SQL", postings_count=2, share_of_postings=0.5, evidence_posting_ids=["a", "b"])
+    SkillFrequency(skill="SQL", postings_count=2, share_of_postings=0.5)  # evidence is optional
+    for ids in (["a"], ["a", "a"], ["a", "b", "c"]):
+        with pytest.raises(ValidationError, match="evidence_posting_ids"):
+            SkillFrequency(skill="SQL", postings_count=2, share_of_postings=0.5, evidence_posting_ids=ids)
+
+
+def test_skill_extraction_stats_cannot_report_more_failures_than_batches():
+    from talent_scout.schemas import SkillExtractionStats
+
+    assert SkillExtractionStats(batches_total=3, batches_failed=1, postings_covered=60).batches_failed == 1
+    with pytest.raises(ValidationError):
+        SkillExtractionStats(batches_total=1, batches_failed=2, postings_covered=0)
+
+
+def test_insight_can_carry_evidence_ids():
+    i = Insight(finding="x", confidence="Low", supporting_postings=2, justification="y", evidence_posting_ids=["a", "b"])
+    assert i.evidence_posting_ids == ["a", "b"]

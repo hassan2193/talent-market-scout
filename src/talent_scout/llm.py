@@ -19,6 +19,10 @@ from talent_scout.config import Settings
 # when the model skips the tool. Anthropic's native JSON-schema output is the supported path.
 STRUCTURED_OUTPUT_METHOD = "json_schema"
 
+# A skill-extraction batch answers with a skill list per posting, which is far longer than the
+# intake or planning answers. A small cap would cut the JSON off mid-way and fail the batch.
+MAX_OUTPUT_TOKENS = 8192
+
 
 class StructuredOutputLLM(Protocol):
     """Anything that can return a runnable producing instances of a Pydantic schema."""
@@ -50,5 +54,5 @@ def build_chat_model(settings: Settings) -> ChatAnthropic:
     return ChatAnthropic(
         model=settings.anthropic_model,
         api_key=settings.anthropic_api_key,
-        max_tokens=1024,
+        max_tokens=MAX_OUTPUT_TOKENS,
     )

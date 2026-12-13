@@ -173,7 +173,7 @@ def test_too_few_postings_triggers_successful_broadening(respx_mock):
     assert plan["max_pages"] == 2  # one page deeper
     assert len(result["postings"]) == 4  # 1 from attempt 1 + 3 from attempt 2, nothing lost
     assert [e["attempt"] for e in result["search_log"]] == [1, 2]
-    assert not any("fewer than the" in lim for lim in result["limitations"])  # it recovered
+    assert not any("fetch attempt(s), fewer than" in lim for lim in result["limitations"])  # it recovered
     assert snapshot(graph).next == ()
 
 

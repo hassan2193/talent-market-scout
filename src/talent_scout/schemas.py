@@ -154,32 +154,59 @@ class JobPosting(_Model):
 # ---------------------------------------------------------- 3. market analysis
 
 
+class RecencyBucket(_Model):
+    """How many dated postings fall in one age band (for example '0-7 days')."""
+
+    label: str = Field(min_length=1)
+    postings_count: int = Field(ge=0)
+
+
 class DemandVolume(_Model):
     """How much demand there is, and how much of it we actually looked at."""
 
     total_matching_postings: int | None = Field(
-        default=None, ge=0, description="Total matches reported by the API (None if unknown)."
+        default=None,
+        ge=0,
+        description="Largest total any single query reported: a lower bound on matches, kept "
+        "apart from the postings analysed (None if the API never said).",
     )
-    postings_analysed: int = Field(ge=0, description="Postings fetched and used in the analysis.")
-    postings_with_salary: int = Field(ge=0, description="Analysed postings that state a salary.")
+    postings_analysed: int = Field(ge=0, description="Unique relevant postings used in the analysis.")
+    postings_with_salary: int | None = Field(
+        default=None,
+        ge=0,
+        description="Analysed postings that state a usable salary. None (not 0) when salary figures "
+        "are withheld, because then the true number is unknown.",
+    )
+    postings_with_dates: int = Field(default=0, ge=0, description="Analysed postings with a valid posting date.")
     earliest_posted: date | None = Field(default=None)
     latest_posted: date | None = Field(default=None)
+    recency_as_of: date | None = Field(default=None, description="The date ages are measured from.")
+    recency: list[RecencyBucket] = Field(
+        default_factory=list, description="Dated postings by age; empty when no posting has a date."
+    )
+    distinct_employers: int = Field(default=0, ge=0, description="Employers named across the analysed postings.")
 
     @model_validator(mode="after")
     def _check_consistency(self) -> "DemandVolume":
-        if self.postings_with_salary > self.postings_analysed:
+        if self.postings_with_salary is not None and self.postings_with_salary > self.postings_analysed:
             raise ValueError("postings_with_salary cannot exceed postings_analysed")
+        if self.postings_with_dates > self.postings_analysed:
+            raise ValueError("postings_with_dates cannot exceed postings_analysed")
         if self.earliest_posted and self.latest_posted and self.earliest_posted > self.latest_posted:
             raise ValueError("earliest_posted cannot be after latest_posted")
+        if self.recency and sum(b.postings_count for b in self.recency) != self.postings_with_dates:
+            raise ValueError("recency buckets must add up to postings_with_dates")
         return self
 
 
 class CompensationStats(_Model):
-    """Salary statistics over postings that state a salary, in ONE currency and period.
-    With no salary data (sample_size 0) every statistic stays None; nothing is estimated."""
+    """Salary statistics over postings that state a usable salary, in ONE currency and period.
 
-    currency: CurrencyCode
-    period: SalaryPeriod
+    With no usable salary data (sample_size 0) every statistic stays None and so do the currency
+    and period: nothing is estimated, and nothing is labelled with a unit we do not know."""
+
+    currency: CurrencyCode | None = Field(default=None, description="None while sample_size is 0.")
+    period: SalaryPeriod | None = Field(default=None, description="None while sample_size is 0.")
     sample_size: int = Field(ge=0, description="Postings the statistics are based on.")
     predicted_count: int = Field(
         default=0, ge=0, description="How many of those salaries were estimated by the source."
@@ -189,6 +216,22 @@ class CompensationStats(_Model):
     median: float | None = Field(default=None, gt=0)
     p75: float | None = Field(default=None, gt=0, description="75th percentile.")
     maximum: float | None = Field(default=None, gt=0)
+    source_figures_withheld: int | None = Field(
+        default=None,
+        ge=0,
+        description="Raw results that carried salary figures we did not use. Counted per query, "
+        "before de-duplication and relevance filtering, so NOT a share of the analysed postings.",
+    )
+    disclosed_share: float | None = Field(
+        default=None,
+        ge=0,
+        le=1,
+        description="Share of analysed postings with an employer-stated salary. None = unavailable "
+        "(the source cannot establish it), which is different from 0.",
+    )
+    unavailable_reason: str | None = Field(
+        default=None, description="Why the statistics are unavailable, when they are."
+    )
 
     @model_validator(mode="after")
     def _check_stats(self) -> "CompensationStats":
@@ -197,6 +240,8 @@ class CompensationStats(_Model):
         ]
         if self.sample_size == 0 and present:
             raise ValueError("statistics cannot be reported when sample_size is 0")
+        if self.sample_size > 0 and (self.currency is None or self.period is None):
+            raise ValueError("currency and period are required when statistics are based on a sample")
         if present != sorted(present):
             raise ValueError("expected minimum <= p25 <= median <= p75 <= maximum")
         if self.predicted_count > self.sample_size:
@@ -205,11 +250,23 @@ class CompensationStats(_Model):
 
 
 class SkillFrequency(_Model):
-    """How often one skill appears across the analysed postings."""
+    """How often one skill appears across the analysed postings, with the postings that show it."""
 
     skill: str = Field(min_length=1)
-    postings_count: int = Field(ge=0, description="Postings that mention the skill.")
-    share_of_postings: float = Field(ge=0, le=1, description="postings_count / postings analysed.")
+    postings_count: int = Field(ge=0, description="Unique postings that mention the skill.")
+    share_of_postings: float = Field(
+        ge=0, le=1, description="postings_count / unique relevant postings analysed."
+    )
+    evidence_posting_ids: list[str] = Field(
+        default_factory=list, description="The postings behind postings_count (each listed once)."
+    )
+
+    @model_validator(mode="after")
+    def _check_evidence(self) -> "SkillFrequency":
+        ids = self.evidence_posting_ids
+        if ids and (len(set(ids)) != len(ids) or len(ids) != self.postings_count):
+            raise ValueError("evidence_posting_ids must list exactly postings_count distinct postings")
+        return self
 
 
 class EmployerDemand(_Model):
@@ -219,6 +276,20 @@ class EmployerDemand(_Model):
     postings_count: int = Field(ge=1)
 
 
+class SkillExtractionStats(_Model):
+    """How completely the skill extraction ran. Failed batches lower confidence in skill findings."""
+
+    batches_total: int = Field(ge=0)
+    batches_failed: int = Field(ge=0)
+    postings_covered: int = Field(ge=0, description="Postings whose skills were extracted successfully.")
+
+    @model_validator(mode="after")
+    def _check_batches(self) -> "SkillExtractionStats":
+        if self.batches_failed > self.batches_total:
+            raise ValueError("batches_failed cannot exceed batches_total")
+        return self
+
+
 class MarketAnalysis(_Model):
     """Everything computed from the postings, before any LLM writing."""
 
@@ -226,18 +297,23 @@ class MarketAnalysis(_Model):
     compensation: CompensationStats
     top_skills: list[SkillFrequency] = Field(default_factory=list)
     top_employers: list[EmployerDemand] = Field(default_factory=list)
+    skill_extraction: SkillExtractionStats | None = Field(default=None)
 
 
 # ------------------------------------------------------------- 4-8. the brief
 
 
 class Insight(_Model):
-    """One finding, tied to the number of postings that support it."""
+    """One finding, tied to the postings that support it."""
 
     finding: str = Field(min_length=1)
     confidence: Confidence
     supporting_postings: int = Field(ge=1, description="Postings backing the finding; 0 is not evidence.")
     justification: str = Field(min_length=1, description="Why this confidence level.")
+    evidence_posting_ids: list[str] = Field(
+        default_factory=list,
+        description="A sample of the supporting postings (the full lists live in the analysis).",
+    )
 
 
 class SalaryBand(_Model):
@@ -266,7 +342,10 @@ class Recommendations(_Model):
 
 
 class HiringOutlook(_Model):
-    """Overall verdict on how hard the role will be to fill."""
+    """Overall verdict on how hard the role will be to fill.
+
+    Posting data measures employer hiring demand, not candidate supply, so this is a directional
+    proxy at best."""
 
     rating: OutlookRating
     reason: str = Field(
@@ -293,8 +372,16 @@ class RunNotes(_Model):
 class MarketBrief(_Model):
     """The final deliverable, written out as JSON and Markdown."""
 
+    request: HiringRequest | None = Field(default=None, description="What was asked for.")
     summary: str = Field(min_length=1)
-    insights: list[Insight] = Field(min_length=1)
+    insights: list[Insight] = Field(
+        default_factory=list, description="Empty only when there are no postings to base a finding on."
+    )
     recommendations: Recommendations
-    hiring_outlook: HiringOutlook
+    hiring_outlook: HiringOutlook | None = Field(
+        default=None, description="None when there is too little data to judge at all."
+    )
+    analysis: MarketAnalysis | None = Field(
+        default=None, description="The computed numbers every figure in the brief comes from."
+    )
     run_notes: RunNotes

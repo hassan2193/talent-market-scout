@@ -10,9 +10,9 @@
                v                                    |
          route_after_fetch --broaden--> broaden_search
                |
-        enough / exhausted
+        enough / exhausted      (both continue with whatever postings were collected)
                v
-              END   (analysis, compensation and the brief attach here in later stages)
+            analyze --> brief --> END
 """
 
 from collections.abc import Callable
@@ -31,6 +31,8 @@ from talent_scout import schemas
 from talent_scout.clients.adzuna import AdzunaClient
 from talent_scout.config import Settings, get_settings
 from talent_scout.llm import ChatLLM, build_chat_model
+from talent_scout.nodes.analyze import DEFAULT_SKILL_BATCH_SIZE, make_analyze_node
+from talent_scout.nodes.brief import make_brief_node
 from talent_scout.nodes.broaden_search import make_broaden_search_node
 from talent_scout.nodes.clarify import make_clarify_node
 from talent_scout.nodes.fetch_jobs import (
@@ -76,9 +78,9 @@ def route_after_clarify(state: ScoutState) -> str:
 def route_after_fetch(state: ScoutState) -> str:
     """The two questions after every fetch.
 
-    enough_postings?     yes -> 'enough'  (END for now; analysis attaches here later)
+    enough_postings?     yes -> 'enough'  (go on to analysis)
     retries_remaining?   yes -> 'broaden' (widen the plan, then fetch again)
-                         no  -> 'exhausted' (END: carry on with what we have; fetch_jobs has
+                         no  -> 'exhausted' (go on to analysis with what we have; fetch_jobs has
                                 already recorded the shortfall as a limitation)
     """
     if enough_postings(state):
@@ -118,6 +120,7 @@ def build_graph(
     settings: Settings | None = None,
     min_postings: int = DEFAULT_MIN_POSTINGS,
     max_tool_calls: int = MAX_TOOL_CALLS_PER_ATTEMPT,
+    skill_batch_size: int = DEFAULT_SKILL_BATCH_SIZE,
     clock: Callable[[], datetime] | None = None,
 ) -> CompiledStateGraph:
     """Assemble and compile the graph. Every external dependency can be injected.
@@ -130,7 +133,8 @@ def build_graph(
     settings:      supplies the default Adzuna market and any client built here.
     min_postings:  unique relevant postings needed before the search counts as sufficient.
     max_tool_calls: search calls the model may make per fetch attempt.
-    clock:         "now" for the recency window (tests inject a fixed time).
+    skill_batch_size: postings per skill-extraction request (1 to 200; smaller is safer).
+    clock:         "now" for the recency window and recency bands (tests inject a fixed time).
     """
     settings = settings if settings is not None else get_settings()
     if llm is None:
@@ -140,8 +144,10 @@ def build_graph(
     search_tool = make_adzuna_search_tool(search_client)
 
     fetch_kwargs: dict[str, Any] = {"max_tool_calls": max_tool_calls}
+    analyze_kwargs: dict[str, Any] = {"batch_size": skill_batch_size}
     if clock is not None:
         fetch_kwargs["clock"] = clock
+        analyze_kwargs["clock"] = clock
 
     graph = StateGraph(ScoutState)
     graph.add_node("intake", make_intake_node(llm))
@@ -152,6 +158,8 @@ def build_graph(
     )
     graph.add_node("fetch_jobs", make_fetch_jobs_node(llm, search_tool, **fetch_kwargs))
     graph.add_node("broaden_search", make_broaden_search_node(llm))
+    graph.add_node("analyze", make_analyze_node(llm, **analyze_kwargs))
+    graph.add_node("brief", make_brief_node(llm))
 
     graph.add_edge(START, "intake")
     graph.add_conditional_edges(
@@ -166,9 +174,11 @@ def build_graph(
     graph.add_conditional_edges(
         "fetch_jobs",
         route_after_fetch,
-        {"enough": END, "broaden": "broaden_search", "exhausted": END},
+        {"enough": "analyze", "broaden": "broaden_search", "exhausted": "analyze"},
     )
     graph.add_edge("broaden_search", "fetch_jobs")
+    graph.add_edge("analyze", "brief")
+    graph.add_edge("brief", END)
 
     if checkpointer is None:
         checkpointer = InMemorySaver(serde=checkpoint_serializer())

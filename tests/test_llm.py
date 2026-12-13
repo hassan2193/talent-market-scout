@@ -2,7 +2,9 @@ import pytest
 from langchain_anthropic import ChatAnthropic
 
 from talent_scout.config import ConfigError, Settings
-from talent_scout.llm import STRUCTURED_OUTPUT_METHOD, build_chat_model, structured_output
+from talent_scout.llm import MAX_OUTPUT_TOKENS, STRUCTURED_OUTPUT_METHOD, build_chat_model, structured_output
+from talent_scout.nodes.analyze import SkillExtraction
+from talent_scout.nodes.brief import BriefDraft
 from talent_scout.nodes.broaden_search import BroadeningDraft
 from talent_scout.nodes.clarify import ClarificationResult
 from talent_scout.nodes.intake import IntakeAssessment
@@ -39,7 +41,15 @@ def test_every_node_asks_for_structured_output_the_same_supported_way():
     assert llm.structured_kwargs[IntakeAssessment] == {"method": "json_schema"}
 
 
-@pytest.mark.parametrize("schema", [IntakeAssessment, ClarificationResult, SearchPlanDraft, BroadeningDraft])
+def test_the_output_budget_fits_a_whole_batch_of_extracted_skills():
+    model = real_model()
+    assert model.max_tokens == MAX_OUTPUT_TOKENS == 8192  # 1024 would cut a skills answer off mid-JSON
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [IntakeAssessment, ClarificationResult, SearchPlanDraft, BroadeningDraft, SkillExtraction, BriefDraft],
+)
 def test_each_llm_schema_converts_for_claude_offline_without_the_forced_tool_warning(schema):
     """The default method warns on the default model (it cannot be forced to call a tool). The
     json_schema method must not: pytest runs with -W error, so a warning here would fail."""

@@ -6,6 +6,7 @@ Every test injects a FakeLLM, so no API key and no network are involved.
 import itertools
 import json
 import logging
+from datetime import date
 
 import pytest
 from langgraph.types import Command
@@ -20,7 +21,16 @@ from talent_scout.graph import (
     route_after_intake,
     thread_config,
 )
-from talent_scout.schemas import HiringRequest
+from talent_scout.schemas import (
+    CompensationStats,
+    DemandVolume,
+    EmployerDemand,
+    HiringRequest,
+    MarketAnalysis,
+    RecencyBucket,
+    SkillExtractionStats,
+    SkillFrequency,
+)
 from talent_scout.state import new_state
 from tests.fakes import (
     AMBIGUOUS,
@@ -116,7 +126,7 @@ def test_resuming_with_answers_updates_the_hiring_request():
     assert result["clarification_questions"] == [DISCIPLINE_Q, LOCATION_Q]  # preserved
     assert result["clarification_answers"] == ["Software", "Houston"]
     assert result["clarification_rounds"] == 1
-    assert "limitations" not in result or result["limitations"] == []
+    assert not any("stayed ambiguous" in lim for lim in result.get("limitations", []))  # the answers resolved it
     assert "Read 'software' as backend and frontend." in result["assumptions"]
     assert any("seniority" in a for a in result["assumptions"])
     assert (llm.intake_calls, llm.clarify_calls) == (1, 1)  # intake was not re-run on resume
@@ -336,8 +346,19 @@ def test_models_survive_checkpointing_without_serializer_warnings(caplog):
         lambda: HiringRequest(role="Data Engineer", location="London", seniority="senior", work_arrangement="hybrid", currency="gbp"),
         lambda: posting(salary_min=50000, salary_max=60000, salary_currency="GBP", salary_period="year", posted_at="2026-12-01T09:30:00Z"),
         lambda: make_brief(),
+        lambda: MarketAnalysis(
+            demand=DemandVolume(
+                postings_analysed=4, postings_with_dates=4, earliest_posted=date(2026, 12, 1), latest_posted=date(2026, 12, 10),
+                recency_as_of=date(2026, 12, 13), distinct_employers=2,
+                recency=[RecencyBucket(label="0-7 days", postings_count=3), RecencyBucket(label="8-30 days", postings_count=1)],
+            ),
+            compensation=CompensationStats(sample_size=0, source_figures_withheld=7, unavailable_reason="not documented"),
+            top_skills=[SkillFrequency(skill="SQL", postings_count=2, share_of_postings=0.5, evidence_posting_ids=["a", "b"])],
+            top_employers=[EmployerDemand(employer="Acme", postings_count=3)],
+            skill_extraction=SkillExtractionStats(batches_total=2, batches_failed=1, postings_covered=2),
+        ),
     ],
-    ids=["HiringRequest", "JobPosting", "MarketBrief"],
+    ids=["HiringRequest", "JobPosting", "MarketBrief", "MarketAnalysis"],
 )
 def test_every_schema_model_round_trips_through_the_checkpoint_serializer(factory, caplog):
     serde = checkpoint_serializer()
@@ -372,18 +393,21 @@ def test_routers_and_pending_helper():
 
 def test_graph_shape():
     drawn = build_test_graph(FakeLLM()).get_graph()
-    assert {"__start__", "intake", "clarify", "plan_search", "fetch_jobs", "broaden_search", "__end__"} <= set(
-        drawn.nodes
-    )
+    assert {
+        "__start__", "intake", "clarify", "plan_search", "fetch_jobs", "broaden_search",
+        "analyze", "brief", "__end__",
+    } <= set(drawn.nodes)  # fmt: skip
     edges = {(e.source, e.target) for e in drawn.edges}
     assert ("__start__", "intake") in edges
     assert {
         ("intake", "clarify"), ("intake", "plan_search"), ("intake", "__end__"),
         ("clarify", "clarify"), ("clarify", "plan_search"), ("clarify", "__end__"),
         ("plan_search", "fetch_jobs"),
-        ("fetch_jobs", "broaden_search"), ("fetch_jobs", "__end__"),
+        ("fetch_jobs", "broaden_search"), ("fetch_jobs", "analyze"),
         ("broaden_search", "fetch_jobs"),
+        ("analyze", "brief"), ("brief", "__end__"),
     } <= edges  # fmt: skip
+    assert ("fetch_jobs", "__end__") not in edges  # analysis always runs, enough postings or not
 
 
 def test_building_without_a_search_client_needs_the_adzuna_credentials_and_says_so():
