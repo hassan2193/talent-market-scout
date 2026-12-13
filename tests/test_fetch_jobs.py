@@ -484,7 +484,10 @@ def test_previous_notes_are_not_repeated(respx_mock):
 def test_the_node_returns_only_a_partial_update(respx_mock):
     serve_adzuna(respx_mock, {"Data Analyst": titles("a", 1)})
     updates = run_fetch(model_says(tool_call("Data Analyst")))
-    assert set(updates) <= {"postings", "total_matching_postings", "fetch_attempts", "search_log", "errors", "limitations"}
+    assert set(updates) <= {
+        "postings", "total_matching_postings", "fetch_attempts", "search_log", "errors", "limitations",
+        "adzuna_requests_used", "search_budget_exhausted",
+    }  # fmt: skip
     assert json.loads(json.dumps(updates["search_log"])) == updates["search_log"]  # plain JSON data
 
 

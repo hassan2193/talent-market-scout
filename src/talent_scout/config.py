@@ -39,6 +39,17 @@ DEFAULT_PROVIDER: LLMProvider = "google"
 DEFAULT_GOOGLE_MODEL = "gemini-3.8-flash"
 DEFAULT_MODEL = "claude-sonnet-5-5"  # the Anthropic default (kept under its original name)
 DEFAULT_THINKING_LEVEL = "low"  # gemini-3.8-flash cannot turn thinking off; "minimal" is an error
+
+# How long one Gemini request may take. A first live call to gemini-3.8-flash took 67s for a tiny
+# request, so the earlier 120s left too little room for the larger skill-extraction and brief calls.
+DEFAULT_GEMINI_TIMEOUT_SECONDS = 180.0
+MIN_GEMINI_TIMEOUT_SECONDS = 10.0
+MAX_GEMINI_TIMEOUT_SECONDS = 900.0
+
+# Adzuna's test keys allow few calls, so each run may make at most this many HTTP requests
+# (retries and failed requests included). The ceiling cannot be raised by configuration.
+ADZUNA_MAX_REQUESTS_CEILING = 8
+
 DEFAULT_COUNTRY = "gb"
 DEFAULT_OUTPUT_DIR = Path("outputs")
 
@@ -48,11 +59,13 @@ ENV_VARS: dict[str, str] = {
     "google_api_key": "GOOGLE_API_KEY",
     "google_model": "GOOGLE_MODEL",
     "google_thinking_level": "GOOGLE_THINKING_LEVEL",
+    "gemini_timeout_seconds": "GEMINI_TIMEOUT_SECONDS",
     "anthropic_api_key": "ANTHROPIC_API_KEY",
     "anthropic_model": "ANTHROPIC_MODEL",
     "adzuna_app_id": "ADZUNA_APP_ID",
     "adzuna_app_key": "ADZUNA_APP_KEY",
     "adzuna_country": "ADZUNA_COUNTRY",
+    "adzuna_max_requests": "ADZUNA_MAX_REQUESTS",
     "output_dir": "OUTPUT_DIR",
 }
 
@@ -95,6 +108,13 @@ class Settings(BaseModel):
         description="Gemini thinking effort (GOOGLE_THINKING_LEVEL). 'off' sends no setting, for "
         "models that do not accept one.",
     )
+    gemini_timeout_seconds: float = Field(
+        default=DEFAULT_GEMINI_TIMEOUT_SECONDS,
+        ge=MIN_GEMINI_TIMEOUT_SECONDS,
+        le=MAX_GEMINI_TIMEOUT_SECONDS,
+        allow_inf_nan=False,
+        description="Seconds one Gemini request may take before it is abandoned (GEMINI_TIMEOUT_SECONDS).",
+    )
 
     anthropic_api_key: SecretStr | None = Field(
         default=None, description="Anthropic API key (ANTHROPIC_API_KEY)."
@@ -112,6 +132,13 @@ class Settings(BaseModel):
     adzuna_country: CountryCode = Field(
         default=DEFAULT_COUNTRY,
         description="Default Adzuna market as a two-letter code, e.g. gb, us (ADZUNA_COUNTRY).",
+    )
+    adzuna_max_requests: int = Field(
+        default=ADZUNA_MAX_REQUESTS_CEILING,
+        ge=1,
+        le=ADZUNA_MAX_REQUESTS_CEILING,
+        description="Most Adzuna HTTP requests one run may make, retries and failures included. "
+        f"Cannot exceed {ADZUNA_MAX_REQUESTS_CEILING} (ADZUNA_MAX_REQUESTS).",
     )
     output_dir: Path = Field(
         default=DEFAULT_OUTPUT_DIR,

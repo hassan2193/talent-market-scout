@@ -67,7 +67,9 @@ def make_adzuna_search_tool(client: AdzunaClient) -> BaseTool:
         that ran, `total_count` (how many postings Adzuna says match; may be null), `postings`
         (normalised: id, title, employer, location, description snippet, posting date, source
         URL), counts of results skipped as malformed, and any `limitations`. If the search fails,
-        `ok` is false and `error` says why. Postings come only from Adzuna: never invent any.
+        `ok` is false and `error` says why. Each run may make only a few Adzuna requests in total
+        (`requests_remaining` says how many are left), so choose searches carefully. Postings come
+        only from Adzuna: never invent any.
         """
         query = {
             "what": what,
@@ -76,6 +78,16 @@ def make_adzuna_search_tool(client: AdzunaClient) -> BaseTool:
             "page": page,
             "results_per_page": results_per_page,
         }
+
+        def budget() -> dict[str, int]:
+            # Reported with every result (success or failure) so the caller can stop searching
+            # the moment the run's request budget is spent.
+            return {
+                "requests_used": client.requests_used,
+                "requests_remaining": client.requests_remaining,
+                "requests_max": client.max_requests,
+            }
+
         try:
             result = client.search(
                 what,
@@ -100,6 +112,7 @@ def make_adzuna_search_tool(client: AdzunaClient) -> BaseTool:
                     "message": str(exc),  # client messages are already credential-free
                     "status_code": getattr(exc, "status_code", None),
                 },
+                **budget(),
             }
         return {
             "ok": True,
@@ -112,6 +125,7 @@ def make_adzuna_search_tool(client: AdzunaClient) -> BaseTool:
             "limitations": list(result.limitations),
             "assumptions": list(result.assumptions),
             "error": None,
+            **budget(),
         }
 
     return adzuna_search_jobs

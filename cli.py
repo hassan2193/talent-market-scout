@@ -384,7 +384,11 @@ def _google_explanation(exc: BaseException) -> Explanation | None:
     if isinstance(exc, gen.GoogleModelNotFoundError):
         return "Google does not know the configured model.", "Check GOOGLE_MODEL in your .env file (the default is gemini-3.8-flash)."
     if isinstance(exc, gen.GoogleTimeoutError):
-        return "The Google API did not answer in time.", "Run again; check your internet connection."
+        return (
+            "The Google API did not answer in time.",
+            "Run again, or allow more time with GEMINI_TIMEOUT_SECONDS in your .env file (10 to 900 seconds; "
+            "the default is 180). Also check your internet connection.",
+        )
     if isinstance(exc, gen.GoogleConnectionError):
         return "Could not reach the Google API.", "Check your internet connection or proxy settings."
     if isinstance(exc, gen.GoogleInvalidRequestError):

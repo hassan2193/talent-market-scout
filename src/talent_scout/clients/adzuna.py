@@ -12,6 +12,13 @@ in ``AdzunaSearchResult.assumptions`` so it can reach the final brief.
 ``salary_is_predicted`` is always preserved, and an unknown value is treated as
 predicted so an estimate is never shown as an advertised salary.
 
+REQUEST BUDGET. Adzuna's test keys allow very few calls, so every client carries a hard budget of
+HTTP requests (at most ``ADZUNA_MAX_REQUESTS_CEILING``, i.e. 8). One slot is taken, under a lock,
+immediately before EACH outbound attempt: a retry takes its own slot and a request that fails still
+counts. When the budget is gone the next attempt raises ``AdzunaBudgetExceeded`` before any request
+is made, so the budget can never be exceeded, even by concurrent callers. A new client (a new run)
+starts with a full budget.
+
 CREDENTIAL SAFETY. Credentials must travel in the query string, and httpx logs
 request URLs. They are therefore held as ``SecretStr``, added to the request only
 at the moment it is sent (so they are not local variables in any traceback frame),
@@ -34,7 +41,7 @@ from typing import Any
 import httpx
 from pydantic import SecretStr, ValidationError
 
-from talent_scout.config import ConfigError, Settings
+from talent_scout.config import ADZUNA_MAX_REQUESTS_CEILING, ConfigError, Settings
 from talent_scout.schemas import JobPosting, SalaryPeriod
 
 logger = logging.getLogger(__name__)
@@ -144,6 +151,10 @@ class AdzunaResponseError(AdzunaError):
     """Adzuna answered 2xx but the body was not the expected JSON."""
 
 
+class AdzunaBudgetExceeded(AdzunaError):
+    """The run's request budget is used up. Raised BEFORE any request, so nothing was sent."""
+
+
 # ------------------------------------------------------------------------ result
 
 
@@ -176,6 +187,7 @@ class AdzunaClient:
         max_retries: int = 3,
         backoff_base: float = 0.5,
         backoff_max: float = 8.0,
+        max_requests: int = ADZUNA_MAX_REQUESTS_CEILING,
         allow_unverified_filters: bool = False,
         salary_currency: str | None = None,
         salary_period: SalaryPeriod | str | None = None,
@@ -189,6 +201,10 @@ class AdzunaClient:
             )
         if max_retries < 0:
             raise ValueError("max_retries cannot be negative")
+        if isinstance(max_requests, bool) or not 1 <= max_requests <= ADZUNA_MAX_REQUESTS_CEILING:
+            raise ValueError(
+                f"max_requests must be between 1 and {ADZUNA_MAX_REQUESTS_CEILING}, got {max_requests!r}"
+            )
         if (salary_currency is None) != (salary_period is None):
             raise ValueError("salary_currency and salary_period must be given together or not at all")
 
@@ -199,6 +215,9 @@ class AdzunaClient:
         self._max_retries = max_retries
         self._backoff_base = backoff_base
         self._backoff_max = backoff_max
+        self._max_requests = max_requests
+        self._requests_used = 0
+        self._budget_lock = threading.Lock()
         self._allow_unverified_filters = allow_unverified_filters
         self._sleep = sleep
         self._http = http_client if http_client is not None else httpx.Client()
@@ -217,12 +236,43 @@ class AdzunaClient:
     def from_settings(cls, settings: Settings, **kwargs: Any) -> "AdzunaClient":
         """Build a client from application settings; raises ConfigError if credentials are missing."""
         settings.require_adzuna()
+        kwargs.setdefault("max_requests", settings.adzuna_max_requests)
         return cls(
             settings.adzuna_app_id,  # type: ignore[arg-type]  # non-None after require_adzuna()
             settings.adzuna_app_key,  # type: ignore[arg-type]
             country=settings.adzuna_country,
             **kwargs,
         )
+
+    # ----------------------------------------------------------------- request budget
+
+    @property
+    def max_requests(self) -> int:
+        return self._max_requests
+
+    @property
+    def requests_used(self) -> int:
+        """HTTP requests attempted so far by this client, retries and failures included."""
+        with self._budget_lock:
+            return self._requests_used
+
+    @property
+    def requests_remaining(self) -> int:
+        with self._budget_lock:
+            return self._max_requests - self._requests_used
+
+    def _reserve_request(self) -> None:
+        """Take one slot of the budget, or raise. Called immediately before every HTTP attempt.
+
+        Check and increment happen under one lock, so concurrent callers cannot slip past the limit.
+        """
+        with self._budget_lock:
+            if self._requests_used >= self._max_requests:
+                raise AdzunaBudgetExceeded(
+                    f"Adzuna request budget exhausted: all {self._max_requests} HTTP requests allowed for "
+                    "this run are used (retries and failed requests count). No further request will be made."
+                )
+            self._requests_used += 1
 
     def __repr__(self) -> str:  # never include credentials
         return f"AdzunaClient(country={self._country!r})"
@@ -284,6 +334,7 @@ class AdzunaClient:
         attempts = self._max_retries + 1
         for attempt in range(attempts):
             retry_after: float | None = None
+            self._reserve_request()  # the budget is spent here, immediately before the request
             try:
                 with _redacted_httpx_logs():
                     response = self._http.get(

@@ -79,7 +79,8 @@ def route_after_fetch(state: ScoutState) -> str:
     """The two questions after every fetch.
 
     enough_postings?     yes -> 'enough'  (go on to analysis)
-    retries_remaining?   yes -> 'broaden' (widen the plan, then fetch again)
+    retries_remaining?   yes -> 'broaden' (widen the plan, then fetch again; never once the run's
+                                  Adzuna request budget is spent: fetch_jobs flags that in the state)
                          no  -> 'exhausted' (go on to analysis with what we have; fetch_jobs has
                                 already recorded the shortfall as a limitation)
     """

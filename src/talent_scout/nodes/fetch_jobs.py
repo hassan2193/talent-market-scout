@@ -50,8 +50,9 @@ def retries_remaining(state: ScoutState) -> bool:
 
     The first fetch is attempt 1 (``fetch_attempts == 1`` afterwards). With the default of 2
     retries, attempts 2 and 3 are allowed, so there are never more than 3 fetches in total.
+    Never true once the run's Adzuna request budget is spent: there is nothing left to search with.
     """
-    if state.get("search_plan") is None:
+    if state.get("search_plan") is None or state.get("search_budget_exhausted"):
         return False
     return state.get("fetch_attempts", 0) <= state.get("max_fetch_retries", DEFAULT_MAX_FETCH_RETRIES)
 
@@ -189,6 +190,10 @@ def make_fetch_jobs_node(
                 ),
             }
 
+        if state.get("search_budget_exhausted"):
+            # Defensive: the router never sends us here once the budget is spent, but a direct call must not search.
+            return {"fetch_attempts": attempt, "search_budget_exhausted": True}
+
         search_log = state.get("search_log", [])
         already_run = {_query_key(e["what"], e["where"], e["country"], e["page"]) for e in search_log if e.get("ok")}
         response = model.invoke(fetch_messages(request, plan, attempt, max_attempts, search_log, max_tool_calls))
@@ -219,6 +224,11 @@ def make_fetch_jobs_node(
         now = clock()
         window = timedelta(days=plan["max_days_old"]) if "max_days_old" in plan else None
         batch_seen: set[tuple[str, str, str, Any]] = set()
+        # The run's Adzuna request budget, as reported by the tool after each search.
+        used = int(state.get("adzuna_requests_used", 0))
+        budget_max: int | None = None
+        exhausted = False
+        skipped_for_budget = 0
 
         for call in requested:
             args, problem = validate_tool_call(call, tools, plan)
@@ -230,6 +240,9 @@ def make_fetch_jobs_node(
                 counts["repeats"] += 1
                 continue
             batch_seen.add(key)
+            if exhausted:  # the budget ran out earlier in this attempt: make no further search
+                skipped_for_budget += 1
+                continue
 
             try:
                 result = tools[call["name"]].invoke(args)
@@ -243,6 +256,18 @@ def make_fetch_jobs_node(
                 "returned": 0, "malformed": 0, "duplicates": 0, "irrelevant": 0, "too_old": 0,
                 "new_unique": 0, "salaries_withheld": 0, "salaries_invalid": 0, "error": None,
             }  # fmt: skip
+            blocked_by_budget = False
+            if isinstance(result, dict):
+                if isinstance(result.get("requests_used"), int):
+                    used = max(used, result["requests_used"])
+                if isinstance(result.get("requests_max"), int):
+                    budget_max = result["requests_max"]
+                if isinstance(result.get("requests_remaining"), int) and result["requests_remaining"] <= 0:
+                    exhausted = True
+                error_detail = result.get("error")
+                if isinstance(error_detail, dict) and error_detail.get("type") == "AdzunaBudgetExceeded":
+                    exhausted = blocked_by_budget = True
+
             if not isinstance(result, dict) or not result.get("ok") or not isinstance(result.get("postings"), list):
                 detail = result.get("error") if isinstance(result, dict) else None
                 message = (
@@ -252,7 +277,8 @@ def make_fetch_jobs_node(
                 )
                 entry["error"] = message[:300]
                 entries.append(entry)
-                errors.append(f"{prefix}: Adzuna search for {args['what']!r} (page {args['page']}) failed: {message[:300]}")
+                if not blocked_by_budget:  # a budget stop is reported as a limitation below, not as an API failure
+                    errors.append(f"{prefix}: Adzuna search for {args['what']!r} (page {args['page']}) failed: {message[:300]}")
                 continue
 
             entry["ok"] = True
@@ -321,7 +347,15 @@ def make_fetch_jobs_node(
             limitations.append(f"{prefix}: Adzuna reported no total match count for {counts['no_total']} search(es).")
         if counts["repeats"]:
             limitations.append(f"{prefix}: {counts['repeats']} repeated search(es) were skipped.")
-        if len(accepted) < plan["min_postings"] and attempt >= max_attempts:
+        if exhausted:
+            cap = f" of {budget_max}" if budget_max is not None else ""
+            skipped_note = f" {skipped_for_budget} planned search(es) were not run." if skipped_for_budget else ""
+            limitations.append(
+                f"Adzuna request budget exhausted ({used}{cap} HTTP requests used; retries and failed requests count). "
+                f"No further searches were made, so the analysis uses the {len(accepted)} unique relevant "
+                f"posting(s) already collected and may under-represent the market.{skipped_note}"
+            )
+        if len(accepted) < plan["min_postings"] and attempt >= max_attempts and not exhausted:
             limitations.append(
                 f"Only {len(accepted)} unique relevant posting(s) were found after {attempt} fetch attempt(s), "
                 f"fewer than the {plan['min_postings']} wanted; the analysis continues with what is available."
@@ -333,7 +367,10 @@ def make_fetch_jobs_node(
             "postings": accepted,
             "total_matching_postings": max(candidates) if candidates else None,
             "fetch_attempts": attempt,
+            "adzuna_requests_used": used,
         }
+        if exhausted:
+            updates["search_budget_exhausted"] = True
         if entries:
             updates["search_log"] = entries
         if fresh := new_items(state.get("errors", []), errors):

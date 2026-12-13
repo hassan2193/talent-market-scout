@@ -235,7 +235,7 @@ def test_google_mode_builds_the_gemini_client_with_the_intended_settings():
     assert isinstance(model, GeminiChat) and isinstance(model, ChatGoogleGenerativeAI)
     assert model.model == "gemini-3.6-flash"
     assert model.max_output_tokens == 16384  # room for thinking tokens, which share the output budget
-    assert model.timeout == 120.0 and model.max_retries == 3  # bounded, unlike the library defaults (none / 6)
+    assert model.timeout == 180.0 and model.max_retries == 3  # bounded, unlike the library defaults (none / 6)
     assert model.thinking_level == "medium"
     assert GOOGLE_KEY not in repr(model) and GOOGLE_KEY not in str(model)
 

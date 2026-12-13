@@ -60,6 +60,10 @@ class ScoutState(TypedDict):
     total_matching_postings: NotRequired[int | None]
     fetch_attempts: NotRequired[int]  # completed fetches; the first fetch makes this 1
     max_fetch_retries: NotRequired[int]
+    # The Adzuna HTTP-request budget for the run (retries and failures count). Once it is spent the
+    # run stops searching and goes on to analysis with the postings it has.
+    adzuna_requests_used: NotRequired[int]
+    search_budget_exhausted: NotRequired[bool]
     # One entry per executed search call (plain dicts, so they checkpoint cleanly): which query
     # ran, what the API said it matched, and how many results were kept or discarded and why.
     search_log: NotRequired[Annotated[list[dict[str, Any]], operator.add]]

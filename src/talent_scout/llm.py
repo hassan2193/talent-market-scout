@@ -26,8 +26,14 @@ MAX_OUTPUT_TOKENS = 8192  # Anthropic
 # Gemini counts its thinking tokens against the output limit, and gemini-3.8-flash cannot switch
 # thinking off, so it gets a larger budget (the model's own limit is 65,536).
 GOOGLE_MAX_OUTPUT_TOKENS = 16384
-GOOGLE_TIMEOUT_SECONDS = 120.0  # the library's default is no timeout at all
-GOOGLE_MAX_RETRIES = 3  # the library's default is 6, which can stall a CLI for minutes on a 429
+# The request timeout is a setting (GEMINI_TIMEOUT_SECONDS, default 180s): the library's own default is
+# no timeout at all. langchain-google-genai turns `timeout` (seconds) into the SDK's per-request
+# HttpOptions.timeout (milliseconds), which the SDK also sends as the x-server-timeout header.
+#
+# `max_retries` is passed to the SDK as HttpRetryOptions(attempts=N), and ATTEMPTS COUNT THE FIRST
+# REQUEST: 3 means at most 3 HTTP requests (1 try + 2 retries); 0 and 1 both mean a single request.
+# The library's own default is 6, which can stall a CLI for many minutes on a 429.
+GOOGLE_MAX_RETRIES = 3
 
 
 class StructuredOutputLLM(Protocol):
@@ -69,7 +75,7 @@ def build_google_model(settings: Settings) -> ChatLLM:
         "model": settings.google_model,
         "google_api_key": settings.google_api_key,
         "max_output_tokens": GOOGLE_MAX_OUTPUT_TOKENS,
-        "timeout": GOOGLE_TIMEOUT_SECONDS,
+        "timeout": settings.gemini_timeout_seconds,
         "max_retries": GOOGLE_MAX_RETRIES,
     }
     if settings.google_thinking_level != "off":
