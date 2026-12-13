@@ -1,3 +1,5 @@
 # Dependencies are declared once, in pyproject.toml.
-# This installs the project in editable mode plus the dev/test extras.
--e .[dev]
+# This installs the project in editable mode plus the dev/test extras, and the optional
+# Anthropic support so the tests for both language-model providers run.
+# (Gemini only: pip install -e .   Gemini + tests: pip install -e ".[dev]")
+-e .[dev,anthropic]

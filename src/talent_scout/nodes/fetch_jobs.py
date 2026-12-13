@@ -168,8 +168,9 @@ def make_fetch_jobs_node(
     clock:       injected so the recency window is testable.
     """
     tools = {search_tool.name: search_tool}
-    # No tool_choice: the default model (Claude Sonnet 5.5) does not support forced tool use,
-    # so the prompt tells it to call the tool and a missing call is recorded as an error.
+    # No tool_choice, whichever provider is in use: Claude Sonnet 5.5 does not support forced tool
+    # use, so the prompt tells the model to call the tool and a missing call is recorded as an error.
+    # (Gemini's default AUTO mode behaves the same way.)
     model = llm.bind_tools([search_tool])
 
     def fetch_jobs(state: ScoutState) -> dict[str, Any]:

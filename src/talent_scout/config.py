@@ -5,7 +5,11 @@ Settings come from environment variables, optionally populated from a local
 
 Importing this module never reads the environment and never requires
 credentials. Credentials are checked only when the application actually needs
-them, by calling ``settings.require_anthropic()`` / ``require_adzuna()``.
+them: ``settings.require_llm()`` for the chosen language-model provider,
+``settings.require_adzuna()`` for the jobs API, or ``settings.require_all()`` for both.
+
+The language model is chosen with ``LLM_PROVIDER``: ``google`` (Gemini, the default) or
+``anthropic`` (Claude). Only the chosen provider's key is ever required.
 """
 
 import os
@@ -13,7 +17,7 @@ import re
 from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from dotenv import find_dotenv, load_dotenv
 from pydantic import (
@@ -26,18 +30,36 @@ from pydantic import (
     field_validator,
 )
 
-DEFAULT_MODEL = "claude-sonnet-5-5"
+LLMProvider = Literal["google", "anthropic"]
+DEFAULT_PROVIDER: LLMProvider = "google"
+
+# Checked against Google's model and deprecation pages (see README/commit notes): gemini-3.8-flash is
+# the newest Stable Flash model, supports function calling and structured outputs, and is free of
+# charge on the free tier. gemini-2.5-flash/pro are listed as deprecated, so they are NOT used.
+DEFAULT_GOOGLE_MODEL = "gemini-3.8-flash"
+DEFAULT_MODEL = "claude-sonnet-5-5"  # the Anthropic default (kept under its original name)
+DEFAULT_THINKING_LEVEL = "low"  # gemini-3.8-flash cannot turn thinking off; "minimal" is an error
 DEFAULT_COUNTRY = "gb"
 DEFAULT_OUTPUT_DIR = Path("outputs")
 
 # Settings field name -> environment variable name.
 ENV_VARS: dict[str, str] = {
+    "llm_provider": "LLM_PROVIDER",
+    "google_api_key": "GOOGLE_API_KEY",
+    "google_model": "GOOGLE_MODEL",
+    "google_thinking_level": "GOOGLE_THINKING_LEVEL",
     "anthropic_api_key": "ANTHROPIC_API_KEY",
     "anthropic_model": "ANTHROPIC_MODEL",
     "adzuna_app_id": "ADZUNA_APP_ID",
     "adzuna_app_key": "ADZUNA_APP_KEY",
     "adzuna_country": "ADZUNA_COUNTRY",
     "output_dir": "OUTPUT_DIR",
+}
+
+# Per provider: the label shown to people and the settings field holding its API key.
+PROVIDERS: dict[str, tuple[str, str]] = {
+    "google": ("Google (Gemini)", "google_api_key"),
+    "anthropic": ("Anthropic (Claude)", "anthropic_api_key"),
 }
 
 # Values copied from .env.example, e.g. "your-adzuna-app-id-here", are not real credentials.
@@ -58,12 +80,29 @@ class Settings(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    llm_provider: LLMProvider = Field(
+        default=DEFAULT_PROVIDER, description="Which language model to use: google or anthropic (LLM_PROVIDER)."
+    )
+
+    google_api_key: SecretStr | None = Field(
+        default=None, description="Google AI Studio API key (GOOGLE_API_KEY)."
+    )
+    google_model: str = Field(
+        default=DEFAULT_GOOGLE_MODEL, min_length=1, description="Gemini model ID (GOOGLE_MODEL)."
+    )
+    google_thinking_level: Literal["low", "medium", "high", "off"] = Field(
+        default=DEFAULT_THINKING_LEVEL,
+        description="Gemini thinking effort (GOOGLE_THINKING_LEVEL). 'off' sends no setting, for "
+        "models that do not accept one.",
+    )
+
     anthropic_api_key: SecretStr | None = Field(
         default=None, description="Anthropic API key (ANTHROPIC_API_KEY)."
     )
     anthropic_model: str = Field(
         default=DEFAULT_MODEL, min_length=1, description="Claude model ID (ANTHROPIC_MODEL)."
     )
+
     adzuna_app_id: str | None = Field(
         default=None, description="Adzuna application ID (ADZUNA_APP_ID)."
     )
@@ -79,7 +118,13 @@ class Settings(BaseModel):
         description="Directory where briefs are written (OUTPUT_DIR).",
     )
 
-    @field_validator("anthropic_api_key", "adzuna_app_id", "adzuna_app_key", mode="before")
+    @field_validator("llm_provider", "google_thinking_level", mode="before")
+    @classmethod
+    def _normalise_choice(cls, value: object) -> object:
+        """Accept 'Google', ' GOOGLE ' and so on."""
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator("google_api_key", "anthropic_api_key", "adzuna_app_id", "adzuna_app_key", mode="before")
     @classmethod
     def _blank_or_placeholder_is_missing(cls, value: object) -> object:
         """Treat empty values and .env.example placeholders as 'not provided'."""
@@ -118,24 +163,41 @@ class Settings(BaseModel):
             )
             raise ConfigError(f"Invalid configuration: {problems}") from exc
 
+    # --- The chosen language model --------------------------------------------------
+
+    @property
+    def llm_label(self) -> str:
+        """Human-readable name of the chosen provider."""
+        return PROVIDERS[self.llm_provider][0]
+
+    @property
+    def llm_model(self) -> str:
+        """Model ID for the chosen provider."""
+        return self.google_model if self.llm_provider == "google" else self.anthropic_model
+
     # --- Credential checks: call these where the credentials are actually needed ---
+
+    def require_llm(self) -> None:
+        """Raise ConfigError unless the chosen provider's API key is set (and only that key)."""
+        label, field = PROVIDERS[self.llm_provider]
+        self._require(label, field)
+
+    def require_google(self) -> None:
+        """Raise ConfigError unless the Google API key is set."""
+        self._require(PROVIDERS["google"][0], "google_api_key")
 
     def require_anthropic(self) -> None:
         """Raise ConfigError unless the Anthropic API key is set."""
-        self._require("Anthropic (Claude)", "anthropic_api_key")
+        self._require(PROVIDERS["anthropic"][0], "anthropic_api_key")
 
     def require_adzuna(self) -> None:
         """Raise ConfigError unless the Adzuna app ID and key are set."""
         self._require("Adzuna", "adzuna_app_id", "adzuna_app_key")
 
     def require_all(self) -> None:
-        """Raise ConfigError listing every missing credential for both services."""
-        self._require(
-            "Anthropic (Claude) and Adzuna",
-            "anthropic_api_key",
-            "adzuna_app_id",
-            "adzuna_app_key",
-        )
+        """Raise ConfigError listing every missing credential: the chosen provider's key and Adzuna's."""
+        label, field = PROVIDERS[self.llm_provider]
+        self._require(f"{label} and Adzuna", field, "adzuna_app_id", "adzuna_app_key")
 
     def _require(self, service: str, *fields: str) -> None:
         missing = [ENV_VARS[f] for f in fields if getattr(self, f) is None]

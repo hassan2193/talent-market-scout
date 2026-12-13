@@ -8,6 +8,7 @@ import pytest
 from talent_scout.config import DEFAULT_COUNTRY, DEFAULT_MODEL, ConfigError, Settings
 
 FAKE = {
+    "GOOGLE_API_KEY": "fake-google-key-not-real",
     "ANTHROPIC_API_KEY": "sk-test-not-a-real-key",
     "ADZUNA_APP_ID": "test-id",
     "ADZUNA_APP_KEY": "test-key-not-real",
@@ -52,16 +53,20 @@ def test_require_adzuna_lists_only_what_is_missing():
     assert "ADZUNA_APP_ID" not in str(exc.value)
 
 
-def test_require_all_lists_everything_missing():
+def test_require_all_lists_everything_missing_for_the_default_provider():
     with pytest.raises(ConfigError) as exc:
-        Settings.from_env({}).require_all()
-    for name in ("ANTHROPIC_API_KEY", "ADZUNA_APP_ID", "ADZUNA_APP_KEY"):
+        Settings.from_env({}).require_all()  # the default provider is Google
+    for name in ("GOOGLE_API_KEY", "ADZUNA_APP_ID", "ADZUNA_APP_KEY"):
         assert name in str(exc.value)
+    assert "ANTHROPIC_API_KEY" not in str(exc.value)
 
 
-def test_env_example_placeholders_count_as_missing():
+@pytest.mark.parametrize("provider", ["google", "anthropic"])
+def test_env_example_placeholders_count_as_missing(provider):
     s = Settings.from_env(
         {
+            "LLM_PROVIDER": provider,
+            "GOOGLE_API_KEY": "your-google-api-key-here",
             "ANTHROPIC_API_KEY": "your-anthropic-api-key-here",
             "ADZUNA_APP_ID": "your-adzuna-app-id-here",
             "ADZUNA_APP_KEY": "your-adzuna-app-key-here",

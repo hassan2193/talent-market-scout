@@ -72,7 +72,7 @@ def test_valid_arguments_are_normalised():
 
 def test_the_schema_converts_to_a_claude_tool_definition_offline():
     """Binding to the real ChatAnthropic class works with no network and no warnings."""
-    model = build_chat_model(Settings.from_env({"ANTHROPIC_API_KEY": "sk-ant-test-not-real"}))
+    model = build_chat_model(Settings.from_env({"LLM_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "sk-ant-test-not-real"}))
     bound = model.bind_tools([make_adzuna_search_tool(make_client())])
     [definition] = bound.kwargs["tools"]
     assert definition["name"] == TOOL_NAME

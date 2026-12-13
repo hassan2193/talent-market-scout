@@ -15,16 +15,19 @@ FAKE_KEY = "sk-ant-test-not-a-real-key"
 
 
 def real_model() -> ChatAnthropic:
-    return build_chat_model(Settings.from_env({"ANTHROPIC_API_KEY": FAKE_KEY}))
+    """The Claude client (this file's Anthropic-specific tests; Gemini is covered in test_providers.py)."""
+    return build_chat_model(Settings.from_env({"LLM_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": FAKE_KEY}))
 
 
-def test_build_chat_model_requires_the_key_and_names_it():
+def test_the_anthropic_provider_requires_its_key_and_names_it():
     with pytest.raises(ConfigError, match="ANTHROPIC_API_KEY"):
-        build_chat_model(Settings.from_env({}))
+        build_chat_model(Settings.from_env({"LLM_PROVIDER": "anthropic"}))
 
 
 def test_build_chat_model_uses_the_configured_model_and_hides_the_key():
-    model = build_chat_model(Settings.from_env({"ANTHROPIC_API_KEY": FAKE_KEY, "ANTHROPIC_MODEL": "model-x"}))
+    model = build_chat_model(
+        Settings.from_env({"LLM_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": FAKE_KEY, "ANTHROPIC_MODEL": "model-x"})
+    )
     assert isinstance(model, ChatAnthropic)  # built offline: no request is made
     assert model.model == "model-x"
     assert FAKE_KEY not in repr(model) and FAKE_KEY not in str(model)

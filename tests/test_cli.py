@@ -43,6 +43,7 @@ from tests.fakes import (
 )
 
 ANTHROPIC_KEY = "sk-ant-api03-FAKEFAKEFAKEFAKEFAKEFAKE"
+GOOGLE_KEY = "fake-google-api-key-FAKEFAKEFAKE-0123"
 ROOT = Path(__file__).resolve().parents[1]
 FILE_NAME = re.compile(r"^market-brief-[a-z0-9-]+-20261213-120000(-\d+)?\.(json|md)$")
 
@@ -99,7 +100,8 @@ class Result:
 def make_settings(tmp_path: Path, *, credentials: bool = True) -> Settings:
     env = {"OUTPUT_DIR": str(tmp_path / "reports")}
     if credentials:
-        env |= {"ANTHROPIC_API_KEY": ANTHROPIC_KEY, "ADZUNA_APP_ID": API_ID, "ADZUNA_APP_KEY": API_KEY}
+        # The default provider is Google; the Anthropic key is also set so masking covers every secret.
+        env |= {"GOOGLE_API_KEY": GOOGLE_KEY, "ANTHROPIC_API_KEY": ANTHROPIC_KEY, "ADZUNA_APP_ID": API_ID, "ADZUNA_APP_KEY": API_KEY}
     return Settings.from_env(env)
 
 
@@ -363,25 +365,26 @@ def test_missing_credentials_are_reported_all_at_once_before_anything_runs(tmp_p
     code = cli.main(["Data Analyst, Bangalore"], input_fn=keyboard, stdout=out, stderr=err, settings=make_settings(tmp_path, credentials=False))
 
     assert code == cli.EXIT_CONFIG == 2
-    assert "ANTHROPIC_API_KEY" in err.getvalue() and "ADZUNA_APP_ID" in err.getvalue() and "ADZUNA_APP_KEY" in err.getvalue()
+    assert "GOOGLE_API_KEY" in err.getvalue() and "ADZUNA_APP_ID" in err.getvalue() and "ADZUNA_APP_KEY" in err.getvalue()
+    assert "ANTHROPIC_API_KEY" not in err.getvalue()  # Google is the default provider: Claude's key is not needed
     assert ".env" in err.getvalue() and ".env.example" in err.getvalue()  # tells the user what to do
     assert keyboard.prompts == [] and out.getvalue() == ""  # nothing ran, not even the banner
     assert not (tmp_path / "reports").exists()
 
 
 def test_only_the_missing_credentials_are_named(tmp_path):
-    settings = Settings.from_env({"ANTHROPIC_API_KEY": ANTHROPIC_KEY, "OUTPUT_DIR": str(tmp_path)})
+    settings = Settings.from_env({"GOOGLE_API_KEY": GOOGLE_KEY, "OUTPUT_DIR": str(tmp_path)})
     err = io.StringIO()
     code = cli.main(["x"], input_fn=Keyboard(), stdout=io.StringIO(), stderr=err, settings=settings)
-    assert code == 2 and "ADZUNA_APP_ID, ADZUNA_APP_KEY" in err.getvalue()
-    assert "ANTHROPIC_API_KEY" not in err.getvalue() and ANTHROPIC_KEY not in err.getvalue()
+    assert code == 2 and "ADZUNA_APP_ID, ADZUNA_APP_KEY" in err.getvalue()  # Adzuna is still required
+    assert "GOOGLE_API_KEY" not in err.getvalue() and GOOGLE_KEY not in err.getvalue()
 
 
 def test_placeholder_values_from_the_example_file_count_as_missing(tmp_path):
-    settings = Settings.from_env({"ANTHROPIC_API_KEY": "your-anthropic-api-key-here", "ADZUNA_APP_ID": "your-adzuna-app-id-here", "ADZUNA_APP_KEY": "your-adzuna-app-key-here"})
+    settings = Settings.from_env({"GOOGLE_API_KEY": "your-google-api-key-here", "ADZUNA_APP_ID": "your-adzuna-app-id-here", "ADZUNA_APP_KEY": "your-adzuna-app-key-here"})
     err = io.StringIO()
     assert cli.main(["x"], input_fn=Keyboard(), stdout=io.StringIO(), stderr=err, settings=settings) == 2
-    assert "ANTHROPIC_API_KEY" in err.getvalue()
+    assert "GOOGLE_API_KEY" in err.getvalue()
 
 
 def test_a_malformed_setting_is_a_configuration_error(monkeypatch, tmp_path):
@@ -532,15 +535,15 @@ def test_a_successful_run_never_prints_or_saves_a_credential(tmp_path, adzuna_ec
     r = run_cli(tmp_path, ["Engineer, Texas"], ["Software", "Houston"], llm=ambiguous_llm())
     assert r.code == 0
     blob = r.everything + "".join(p.read_text(encoding="utf-8") for p in reports(tmp_path))
-    for secret in (ANTHROPIC_KEY, API_KEY, API_ID):
+    for secret in (GOOGLE_KEY, ANTHROPIC_KEY, API_KEY, API_ID):
         assert secret not in blob
 
 
 def test_secrets_inside_error_text_are_masked_even_with_a_traceback(tmp_path, adzuna_echo):
-    hostile = RuntimeError(f"401 from https://x.example/?app_id={API_ID}&app_key={API_KEY} using {ANTHROPIC_KEY}")
+    hostile = RuntimeError(f"401 from https://x.example/?app_id={API_ID}&app_key={API_KEY} using {ANTHROPIC_KEY} and {GOOGLE_KEY}")
     r = run_cli(tmp_path, ["--debug", "Data Analyst, Bangalore"], llm=FakeLLM(intake=[raising(hostile)]))
     assert r.code == 1 and "Traceback" in r.err  # --debug shows the traceback...
-    for secret in (ANTHROPIC_KEY, API_KEY, API_ID):
+    for secret in (GOOGLE_KEY, ANTHROPIC_KEY, API_KEY, API_ID):
         assert secret not in r.everything  # ...with every secret masked
     assert "***" in r.err
 
@@ -560,7 +563,7 @@ def test_the_console_masks_exact_values_and_credential_shapes():
 
 
 def test_settings_secrets_lists_every_secret_without_printing_them(tmp_path):
-    assert set(cli.settings_secrets(make_settings(tmp_path))) == {ANTHROPIC_KEY, API_ID, API_KEY}
+    assert set(cli.settings_secrets(make_settings(tmp_path))) == {GOOGLE_KEY, ANTHROPIC_KEY, API_ID, API_KEY}
     assert cli.settings_secrets(make_settings(tmp_path, credentials=False)) == [] and cli.settings_secrets(None) == []
 
 
@@ -621,7 +624,7 @@ def test_the_client_is_closed_on_ctrl_c(real_wiring, respx_mock):
 def test_the_real_factory_checks_credentials_before_building_anything(real_wiring, tmp_path):
     run, clients = real_wiring
     code, out, err = run(FakeLLM(), ["x"], settings=make_settings(tmp_path, credentials=False))
-    assert code == 2 and clients == [] and out == "" and "ANTHROPIC_API_KEY" in err  # nothing was created
+    assert code == 2 and clients == [] and out == "" and "GOOGLE_API_KEY" in err  # nothing was created
 
 
 # =========================================== how the CLI treats a graph it cannot understand

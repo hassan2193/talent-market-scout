@@ -26,7 +26,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, TextIO
 
-import anthropic
 from langgraph.types import Command
 
 from talent_scout.clients.adzuna import AdzunaClient
@@ -106,7 +105,7 @@ def settings_secrets(settings: Settings | None) -> list[str]:
     if settings is None:
         return []
     values = [settings.adzuna_app_id]
-    for secret in (settings.anthropic_api_key, settings.adzuna_app_key):
+    for secret in (settings.google_api_key, settings.anthropic_api_key, settings.adzuna_app_key):
         values.append(secret.get_secret_value() if secret is not None else None)
     return [v for v in values if v]
 
@@ -117,7 +116,8 @@ def settings_secrets(settings: Settings | None) -> list[str]:
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="cli.py",
-        description="Research the hiring market for a role using real job postings and Claude.",
+        description="Research the hiring market for a role using real job postings and a language "
+        "model (Google Gemini by default; set LLM_PROVIDER=anthropic for Claude).",
     )
     parser.add_argument("request", nargs="*", help="the hiring request, e.g. Data Analyst, Bangalore (asked for if omitted)")
     parser.add_argument("-o", "--output-dir", type=Path, help="where to save the reports (default: OUTPUT_DIR from the settings)")
@@ -339,14 +339,61 @@ def report_stem(brief: MarketBrief, now: datetime) -> str:
 
 # ------------------------------------------------------------------------------- errors
 
-ANTHROPIC_HINTS = (
-    (anthropic.AuthenticationError, "Anthropic rejected the API key.", "Check ANTHROPIC_API_KEY in your .env file."),
-    (anthropic.PermissionDeniedError, "Anthropic refused the request for this key.", "Check that the key may use the configured model (ANTHROPIC_MODEL)."),
-    (anthropic.RateLimitError, "Anthropic is rate limiting this key.", "Wait a minute and run again."),
-    (anthropic.APIConnectionError, "Could not reach the Anthropic API.", "Check your internet connection or proxy settings."),
-    (anthropic.NotFoundError, "Anthropic does not know the configured model.", "Check ANTHROPIC_MODEL in your .env file."),
-    (anthropic.APIStatusError, "The Anthropic API returned an error.", "Try again shortly; run with --debug for details."),
-)
+Explanation = tuple[str, str]  # (what went wrong, what to do about it)
+
+GOOGLE_KEY_HINT = "Check GOOGLE_API_KEY in your .env file (create a key in Google AI Studio)."
+
+
+def _anthropic_explanation(exc: BaseException) -> Explanation | None:
+    """Messages for the Anthropic SDK's exceptions (only if that optional package is installed)."""
+    try:
+        import anthropic
+    except ImportError:
+        return None
+    rules = (
+        (anthropic.AuthenticationError, "Anthropic rejected the API key.", "Check ANTHROPIC_API_KEY in your .env file."),
+        (anthropic.PermissionDeniedError, "Anthropic refused the request for this key.", "Check that the key may use the configured model (ANTHROPIC_MODEL)."),
+        (anthropic.RateLimitError, "Anthropic is rate limiting this key.", "Wait a minute and run again."),
+        (anthropic.APIConnectionError, "Could not reach the Anthropic API.", "Check your internet connection or proxy settings."),
+        (anthropic.NotFoundError, "Anthropic does not know the configured model.", "Check ANTHROPIC_MODEL in your .env file."),
+        (anthropic.APIStatusError, "The Anthropic API returned an error.", "Try again shortly; run with --debug for details."),
+    )
+    return next(((message, hint) for kind, message, hint in rules if isinstance(exc, kind)), None)
+
+
+def _google_explanation(exc: BaseException) -> Explanation | None:
+    """Messages for Gemini failures, using the integration's own exception classes.
+
+    Note that Google answers a bad API key with HTTP 400 INVALID_ARGUMENT (reason API_KEY_INVALID),
+    not 401, so an "invalid request" is checked for that before being called a plain bad request.
+    """
+    try:
+        from google.genai import errors as genai_errors
+        from langchain_google_genai import chat_models as gen
+    except ImportError:
+        return None
+    text = str(exc)
+    if isinstance(exc, gen.GoogleAuthenticationError) or (
+        isinstance(exc, gen.GoogleInvalidRequestError) and ("API_KEY_INVALID" in text or "API key not valid" in text)
+    ):
+        return "Google rejected the API key.", GOOGLE_KEY_HINT
+    if isinstance(exc, gen.GooglePermissionDeniedError):
+        return "Google refused the request for this key.", "Check that the key may use the configured model (GOOGLE_MODEL) and that the Gemini API is enabled for its project."
+    if isinstance(exc, gen.GoogleRateLimitError):
+        return "Google is rate limiting this key, or its free quota is used up.", "Wait a minute and run again, or check your quota in Google AI Studio."
+    if isinstance(exc, gen.GoogleModelNotFoundError):
+        return "Google does not know the configured model.", "Check GOOGLE_MODEL in your .env file (the default is gemini-3.8-flash)."
+    if isinstance(exc, gen.GoogleTimeoutError):
+        return "The Google API did not answer in time.", "Run again; check your internet connection."
+    if isinstance(exc, gen.GoogleConnectionError):
+        return "Could not reach the Google API.", "Check your internet connection or proxy settings."
+    if isinstance(exc, gen.GoogleInvalidRequestError):
+        return "Google rejected the request as invalid.", "Run with --debug for details; if you changed GOOGLE_MODEL, check the model name."
+    if isinstance(exc, (gen.GoogleAPIError, genai_errors.ServerError)):
+        return "The Google API is temporarily unavailable.", "Try again shortly."
+    if isinstance(exc, genai_errors.APIError):  # an SDK error the integration did not wrap
+        return f"The Google API returned an error (HTTP {getattr(exc, 'code', '?')}).", "Run with --debug for details."
+    return None
 
 
 def explain_exception(exc: BaseException, console: Console) -> int:
@@ -354,9 +401,9 @@ def explain_exception(exc: BaseException, console: Console) -> int:
     if isinstance(exc, ConfigError):
         console.error(exc)
         return EXIT_CONFIG
-    for kind, message, hint in ANTHROPIC_HINTS:
-        if isinstance(exc, kind):
-            console.error(message, hint=hint)
+    for explain in (_google_explanation, _anthropic_explanation):
+        if (found := explain(exc)) is not None:
+            console.error(found[0], hint=found[1])
             return EXIT_FAILED
     if isinstance(exc, UnexpectedPause):
         console.error(exc)
@@ -400,6 +447,7 @@ def main(
             graph_factory = default_graph_factory
 
         console.say(WELCOME)
+        console.say(f"Language model: {settings.llm_label}, {settings.llm_model}")
         console.say()
         request = ask_request(args, input_fn, console)
         if request is None:

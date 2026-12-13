@@ -319,9 +319,11 @@ def test_graph_builds_and_runs_with_no_credentials_at_all(monkeypatch):
     assert result["hiring_request"].role == "Data Analyst"
 
 
-def test_building_without_an_llm_needs_the_anthropic_key_and_says_so():
-    with pytest.raises(ConfigError, match="ANTHROPIC_API_KEY"):
+def test_building_without_an_llm_needs_the_chosen_providers_key_and_says_so():
+    with pytest.raises(ConfigError, match="GOOGLE_API_KEY"):  # Google is the default provider
         build_graph(settings=Settings.from_env({}))
+    with pytest.raises(ConfigError, match="ANTHROPIC_API_KEY"):
+        build_graph(settings=Settings.from_env({"LLM_PROVIDER": "anthropic"}))
 
 
 # ------------------------------------------------------------- 9. checkpointing

@@ -5,19 +5,23 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "talent-scout"
 version = "0.1.0"
-description = "Human-in-the-loop hiring market research agent (LangGraph + LangChain + Claude)."
+description = "Human-in-the-loop hiring market research agent (LangGraph + LangChain + Gemini or Claude)."
 requires-python = ">=3.12"
 dependencies = [
     "langgraph>=1.3,<2",
     "langchain>=1.6,<2",
     "langchain-core>=1.9,<2",
-    "langchain-anthropic>=1.9,<2",
+    "langchain-google-genai>=4.6,<5",
     "pydantic>=2.14,<3",
     "httpx>=0.29,<1",
     "python-dotenv>=1.2,<2",
 ]
 
 [project.optional-dependencies]
+# Only needed with LLM_PROVIDER=anthropic.
+anthropic = [
+    "langchain-anthropic>=1.9,<2",
+]
 dev = [
     "pytest>=9.2,<10",
     "respx>=0.23,<1",
