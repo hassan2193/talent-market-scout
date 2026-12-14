@@ -218,7 +218,16 @@ To lower the Adzuna spend for a trial, set `ADZUNA_MAX_REQUESTS=2` in `.env` (re
 python -m pytest -q -W error
 ```
 
-The suite (**904 tests**, warnings treated as errors) runs entirely offline, and passes in a clean public clone: 7 of the tests check the author's local, unpublished sample report (see [Sample output](#sample-output)) and are skipped when it is absent. Gemini and Adzuna are mocked or faked, an autouse guard in `tests/conftest.py` fails any test that tries to open a non-loopback connection, and the tests need no API keys. It covers the Adzuna client and budget, the tools, every node, the graph routing and checkpointing, the Gemini request shape, the evidence rules, rendering, and the CLI.
+The suite runs entirely offline, with warnings treated as errors. Gemini and Adzuna are mocked or faked, an autouse guard in `tests/conftest.py` fails any test that tries to open a non-loopback connection, and the tests need no API keys. It covers the Adzuna client and budget, the tools, every node, the graph routing and checkpointing, the Gemini request shape, the evidence rules, rendering, and the CLI.
+
+**Latest verified results.** These are snapshots from the most recent verification, not permanent figures: the counts change whenever tests are added or removed.
+
+| Environment | Result |
+|---|---|
+| Author's development machine, with both local-only sample folders present | 918 passed |
+| Fresh public clone: none of the private samples, no `.env`, no `outputs/` | 905 passed, 10 skipped |
+
+The 10 skipped tests are the ones that need the author's **local-only, unpublished Adzuna sample reports** (see [Sample output](#sample-output)). They check that those folders stay excluded from Git, that nothing from them leaks into committed files, and the integrity of a report. **They are skipped whenever those folders are absent**, which is always the case in a clone of the public repository. The skips do not mean any sample data is on GitHub: it is not, and a fresh clone contains none of it. Run `python -m pytest -q -W error -rs` to see each skip and its reason.
 
 ## Sample output
 
@@ -265,7 +274,7 @@ src/talent_scout/
   clients/adzuna.py          Adzuna HTTP client and request budget
   evidence.py  skills.py     facts, confidence rules, skill normalisation
   activity.py  render.py     search activity trail, JSON and Markdown output
-tests/                       offline test suite (904 tests)
+tests/                       offline test suite (see "Running the tests")
 samples/                     note on the real sample (withheld pending Adzuna's permission)
 docs/                        architecture write-up and demo walkthrough
 ```

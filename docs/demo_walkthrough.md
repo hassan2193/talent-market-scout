@@ -1,6 +1,6 @@
 # Demo walkthrough: screen-recording script (about 2 minutes 40 seconds)
 
-A natural script for a 2 to 3 minute recording. **Say** is what to speak (395 words, about 2 minutes 40 seconds at a relaxed 150 words per minute); **Show** is what is on screen. Wording is a guide: say it your own way.
+A natural script for a 2 to 3 minute recording. **Say** is what to speak (396 words, about 2 minutes 40 seconds at a relaxed 150 words per minute); **Show** is what is on screen. Wording is a guide: say it your own way.
 
 ## Before you record
 
@@ -60,7 +60,7 @@ python -m pytest tests/test_graph.py -q -W error -k "pauses or resuming or same_
 
 **Show:** (Take A, private) the `outputs` folder with the JSON and Markdown files, then the Search activity table at the bottom of the new report. (Take B) the rendered Search activity table in the `tests/test_search_activity.py` fixtures, or `render.py`, and the green test run.
 
-**Say:** "Each run saves a JSON file and a Markdown file. Reports include a Search activity table: every search, how many results came back, how many were duplicates or irrelevant, and how many requests it used. The whole thing is covered by 904 offline tests. Thanks for watching."
+**Say:** "Each run saves a JSON file and a Markdown file. Reports include a Search activity table: every search, how many results came back, how many were duplicates or irrelevant, and how many requests it used. The whole thing is covered by an offline test suite. Thanks for watching."
 
 ## If something goes wrong on camera
 
