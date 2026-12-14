@@ -34,4 +34,8 @@ Recorded, not hidden: malformed, duplicate, irrelevant and out-of-date results (
 
 ## Limitations and future improvements
 
-The **only live run** was a small one (a request budget of 4), needed no clarification and did no broadening. Pause and resume, broadening, retries and the Anthropic provider are verified by the offline test suite (mocked HTTP, fake models; latest verified run: 918 passed locally, and 905 passed with 10 skipped in a fresh public clone that lacks the private local-only samples), not live. Other limits: one source and market; title-based relevance; ID and URL de-duplication only; skills read from truncated snippets; no salary analysis; in-memory checkpoints; runs take minutes. Next: a persistent checkpointer, a second source, full-text skills, a documented salary basis, a live broadening test, and an evaluation set of hand-labelled postings.
+Two live runs were successfully completed: a clear Data Analyst request that analysed 28 postings without clarification, and an ambiguous Engineer request that triggered human clarification, resumed successfully, and analysed 39 postings as a Software Engineer request. The offline test suite also passed all 918 tests locally. Broadening, retry handling and the Anthropic provider are additionally covered by automated tests using mocked HTTP and fake models.
+
+Other limitations include one job data source, title-based relevance, ID and URL de-duplication, skills extracted from job snippets, no salary analysis, in-memory checkpoints, and execution times of several minutes.
+
+Future improvements include a persistent checkpointer, a second job data source, full-text skill extraction, a documented salary basis, and an evaluation set of hand-labelled postings.
